@@ -3105,72 +3105,6 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
 }
 
 
-/* G0345D RAM diagnostic only. Enforce the policy below SG_IO and sd. */
-static inline int g0345d_in_data(unsigned long long lba, unsigned n, unsigned bytes)
-{
- return n && lba >= 74312ULL && lba < 14530555ULL &&
-        n <= 14530555ULL - lba && (unsigned long long)n * 4096 == bytes;
-}
-static bool g0345d_data_cmd(struct scsi_cmnd *cmd)
-{
- struct request *rq = scsi_cmd_to_rq(cmd);
- struct block_device *b = rq->part;
- const u8 *c = cmd->cmnd;
- u64 lba;
- u32 n;
- if (cmd->device->lun || cmd->device->sector_size != 4096)
-  return false;
- if (cmd->cmd_len == 10 && c[0] == SYNCHRONIZE_CACHE &&
-     cmd->sc_data_direction == DMA_NONE && !scsi_bufflen(cmd) &&
-     !memchr_inv(c + 1, 0, 9))
-  return true;
- if (!b || req_op(rq) != REQ_OP_WRITE || bdev_partno(b) != 9 ||
-     !b->bd_meta_info || bdev_read_only(b) ||
-     b->bd_start_sect != 594496 || bdev_nr_sectors(b) != 115649944 ||
-     strcmp(b->bd_meta_info->uuid, "e71d5065-30d4-2867-7256-c336530794fb") ||
-     strcmp((char *)b->bd_meta_info->volname, "userdata") ||
-     cmd->sc_data_direction != DMA_TO_DEVICE || (c[1] & ~8))
-  return false;
- if (cmd->cmd_len == 10 && c[0] == WRITE_10) {
-  lba = get_unaligned_be32(c+2);
-  n = get_unaligned_be16(c+7);
- } else if (cmd->cmd_len == 16 && c[0] == WRITE_16) {
-  lba = get_unaligned_be64(c+2);
-  n = get_unaligned_be32(c+10);
- } else {
-  return false;
- }
- return g0345d_in_data(lba, n, scsi_bufflen(cmd)) &&
-        blk_rq_pos(rq) == lba * 8 && blk_rq_bytes(rq) == scsi_bufflen(cmd);
-}
-
-static bool g0345d_read_cdb(const struct scsi_cmnd *cmd)
-{
-	if (!cmd->cmd_len || cmd->cmd_len > UFS_CDB_SIZE ||
-	    (cmd->sc_data_direction != DMA_FROM_DEVICE &&
-	     cmd->sc_data_direction != DMA_NONE))
-		return false;
-
-	switch (cmd->cmnd[0]) {
-	case TEST_UNIT_READY:
-	case REQUEST_SENSE:
-	case INQUIRY:
-	case REPORT_LUNS:
-	case MODE_SENSE:
-	case MODE_SENSE_10:
-	case READ_CAPACITY:
-	case READ_6:
-	case READ_10:
-	case READ_12:
-	case READ_16:
-		return true;
-	case SERVICE_ACTION_IN_16:
-		return cmd->cmd_len == 16 && cmd->cmnd[1] == SAI_READ_CAPACITY_16;
-	default:
-		return false;
-	}
-}
-
 static bool g0345d_read_upiu(const struct utp_upiu_req *req)
 {
 	if (req->header.data_segment_length || req->header.ehs_length)
@@ -3207,12 +3141,6 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 
 	if (!READ_ONCE(hba->g0345d_handoff_verified)) {
 		set_host_byte(cmd, DID_NO_CONNECT);
-		scsi_done(cmd);
-		return 0;
-	}
-
-	if (!g0345d_read_cdb(cmd) && !g0345d_data_cmd(cmd)) {
-		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
 		scsi_done(cmd);
 		return 0;
 	}
@@ -10147,7 +10075,6 @@ static void ufshcd_async_scan(void *data, async_cookie_t cookie)
 	ktime_t probe_start;
 	int ret;
 
-	dev_info(hba->dev, "G0345D UFS RO policy active\n");
 	down(&hba->host_sem);
 	/* Initialize hba, detect and initialize UFS device */
 	probe_start = ktime_get();

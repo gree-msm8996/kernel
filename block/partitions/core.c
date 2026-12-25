@@ -362,11 +362,6 @@ static struct block_device *add_partition(struct gendisk *disk, int partno,
 			goto out_put;
 	}
 
-	if (!strcmp(disk->disk_name, "sda") &&
-	    (partno != 9 || start != 594496 || len != 115649944 || !info ||
-	     strcmp(info->uuid, "e71d5065-30d4-2867-7256-c336530794fb") ||
-	     strcmp((char *)info->volname, "userdata")))
-		bdev_set_flag(bdev, BD_READ_ONLY);
 	/* delay uevent until 'holders' subdir is created */
 	dev_set_uevent_suppress(pdev, 1);
 	err = device_add(pdev);

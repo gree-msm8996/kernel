@@ -3050,11 +3050,56 @@ sd_do_mode_sense(struct scsi_disk *sdkp, int dbd, int modepage,
 static void
 sd_read_write_protect_flag(struct scsi_disk *sdkp, unsigned char *buffer)
 {
-	/* Diagnostic build. Never relax write protection on rescan. */
-	sdkp->write_prot = sdkp->device->lun != 0 || sdkp->capacity != 14530560 || sdkp->device->sector_size != 4096;
-	if (!sdkp->write_prot)
-		bdev_set_flag(sdkp->disk->part0, BD_READ_ONLY);
-	set_disk_ro(sdkp->disk, sdkp->write_prot);
+	int res;
+	struct scsi_device *sdp = sdkp->device;
+	struct scsi_mode_data data;
+	int old_wp = sdkp->write_prot;
+
+	set_disk_ro(sdkp->disk, 0);
+	if (sdp->skip_ms_page_3f) {
+		sd_first_printk(KERN_NOTICE, sdkp, "Assuming Write Enabled\n");
+		return;
+	}
+
+	if (sdp->use_192_bytes_for_3f) {
+		res = sd_do_mode_sense(sdkp, 0, 0x3F, buffer, 192, &data, NULL);
+	} else {
+		/*
+		 * First attempt: ask for all pages (0x3F), but only 4 bytes.
+		 * We have to start carefully: some devices hang if we ask
+		 * for more than is available.
+		 */
+		res = sd_do_mode_sense(sdkp, 0, 0x3F, buffer, 4, &data, NULL);
+
+		/*
+		 * Second attempt: ask for page 0 When only page 0 is
+		 * implemented, a request for page 3F may return Sense Key
+		 * 5: Illegal Request, Sense Code 24: Invalid field in
+		 * CDB.
+		 */
+		if (res < 0)
+			res = sd_do_mode_sense(sdkp, 0, 0, buffer, 4, &data, NULL);
+
+		/*
+		 * Third attempt: ask 255 bytes, as we did earlier.
+		 */
+		if (res < 0)
+			res = sd_do_mode_sense(sdkp, 0, 0x3F, buffer, 255,
+					       &data, NULL);
+	}
+
+	if (res < 0) {
+		sd_first_printk(KERN_WARNING, sdkp,
+			  "Test WP failed, assume Write Enabled\n");
+	} else {
+		sdkp->write_prot = ((data.device_specific & 0x80) != 0);
+		set_disk_ro(sdkp->disk, sdkp->write_prot);
+		if (sdkp->first_scan || old_wp != sdkp->write_prot) {
+			sd_printk(KERN_NOTICE, sdkp, "Write Protect is %s\n",
+				  sdkp->write_prot ? "on" : "off");
+			sd_printk(KERN_DEBUG, sdkp, "Mode Sense: %4ph\n", buffer);
+		}
+	}
 }
 
 /*
@@ -4045,8 +4090,7 @@ static int sd_probe(struct scsi_device *sdp)
 	sdp->sector_size = 512;
 	sdkp->capacity = 0;
 	sdkp->media_present = 1;
-	sdkp->write_prot = 1;
-	set_disk_ro(gd, 1);
+	sdkp->write_prot = 0;
 	sdkp->cache_override = 0;
 	sdkp->WCE = 0;
 	sdkp->RCD = 0;
