@@ -333,13 +333,51 @@ static void qcom_pcie_perst_assert(struct qcom_pcie *pcie)
 	__qcom_pcie_perst_assert(pcie, true);
 }
 
+static u64 l10_phy,l10_reset;
 static void qcom_pcie_perst_deassert(struct qcom_pcie *pcie)
 {
 	/* Ensure that PERST# has been asserted for at least 100 ms */
 	msleep(PCIE_T_PVPERL_MS);
 	__qcom_pcie_perst_assert(pcie, false);
+ l10_reset=ktime_get_ns();
 }
 
+
+extern void l075_pins(void);
+extern void l075_measure(int);
+extern u32 l075_pad(unsigned int n);
+extern u32 l075_rx(void);
+
+static int l10_before,l10_after;
+static u32 l10_sys;
+static void l075_trace(struct qcom_pcie *pcie,int pass){
+ struct rec {u32 us,state,req,strap,rx;} buf[40],v;
+ u64 start=ktime_get_ns();
+ int i=0,n=0,changes=0;
+ do{
+  v.us=(ktime_get_ns()-start)/1000;
+  v.state=readl(pcie->parf+PARF_LTSSM);
+  v.req=l075_pad(36);v.strap=l075_pad(46);v.rx=l075_rx();
+  if(!n||memcmp(&v.state,&buf[n-1].state,4*sizeof(u32))){
+   changes++;
+   if(n<ARRAY_SIZE(buf))buf[n++]=v;
+  }
+  i++;
+  if(v.us>=50000)break;
+  udelay(60);cond_resched();
+ }while(i<1100);
+ pr_info("L075 timing pass=%d phy_ns=%llu reset_return_ns=%llu trace_ns=%llu\n",pass,l10_phy,l10_reset,start);
+ if(!pass){
+  pr_info("L075 pre-release perst=%d sys=%08x\n",l10_before,l10_sys);
+  pr_info("L075 release perst=%d\n",l10_after);
+  l075_pins();l075_measure(30);
+ }
+ pr_info("L075 burst pass=%d count=%d us=%u saved=%d overflow=%d\n",pass,i,v.us,n,changes>n);
+ for(i=0;i<n;i++)
+  pr_info("L075 edge pass=%d us=%u state=%x req=%x strap=%x rx=%x\n",pass,buf[i].us,buf[i].state,buf[i].req,buf[i].strap,buf[i].rx);
+}
+extern void l075_measure(int);
+extern void l075_pins(void);
 static int qcom_pcie_start_link(struct dw_pcie *pci)
 {
 	struct qcom_pcie *pcie = to_qcom_pcie(pci);
@@ -352,8 +390,27 @@ static int qcom_pcie_start_link(struct dw_pcie *pci)
 	/* Enable Link Training state machine */
 	if (pcie->cfg->ops->ltssm_enable)
 		pcie->cfg->ops->ltssm_enable(pcie);
+ if(of_device_is_compatible(pci->dev->of_node,"qcom,pcie-msm8996"))l075_trace(pcie,0);
 
-	return 0;
+	if (of_device_is_compatible(pci->dev->of_node,"qcom,pcie-msm8996")) {
+  int i;
+  for(i=0;i<3;i++){
+   msleep(65);
+   if((readl(pcie->parf+PARF_LTSSM)&0x13f)!=0x103)break;
+  }
+  if(i==3){
+   l075_pins();l075_measure(1);
+   dev_info(pci->dev,"L075 stable Polling.Compliance, retry PERST with clocks active\n");
+   writel(0,pcie->parf+PARF_LTSSM);
+   qcom_pcie_perst_assert(pcie);
+   qcom_pcie_perst_deassert(pcie);
+   usleep_range(10000,11000);
+   pcie->cfg->ops->ltssm_enable(pcie);
+   l075_trace(pcie,1);
+   l075_pins();l075_measure(2);
+  }
+ }
+ return 0;
 }
 
 static void qcom_pcie_clear_aspm_l0s(struct dw_pcie *pci)
@@ -1368,7 +1425,15 @@ static bool qcom_pcie_link_up(struct dw_pcie *pci)
 	u16 offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
 	u16 val = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
 
-	return val & PCI_EXP_LNKSTA_DLLLA;
+	{
+  struct qcom_pcie *pcie=to_qcom_pcie(pci);
+  static unsigned int samples;
+  if (samples==2||samples==10)l075_measure(10+samples);
+  if (samples++<13 && samples>1)
+   dev_info(pci->dev,"L075 training ltssm=%08x lnksta=%04x\n",
+    readl(pcie->parf+PARF_LTSSM),val);
+ }
+ return val & PCI_EXP_LNKSTA_DLLLA;
 }
 
 static enum dw_pcie_ltssm qcom_pcie_get_ltssm(struct dw_pcie *pci)
@@ -1432,7 +1497,17 @@ static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 	if (ret)
 		return ret;
 
-	ret = qcom_pcie_phy_power_on(pcie);
+	if (of_device_is_compatible(pci->dev->of_node,"qcom,pcie-msm8996")) {
+  u32 phy=readl(pcie->parf+PARF_PHY_CTRL);
+  dev_info(pci->dev,"L075 initial sys=%08x phy=%08x ref=%08x mhi=%08x\n",
+   readl(pcie->parf+PARF_SYS_CTRL),phy,readl(pcie->parf+PARF_PHY_REFCLK),
+   readl(pcie->parf+PARF_MHI_CLOCK_RESET_CTRL));
+  writel(phy & ~PHY_TEST_PWR_DOWN,pcie->parf+PARF_PHY_CTRL);
+  writel(0x365e,pcie->parf+PARF_SYS_CTRL);
+  writel(readl(pcie->parf+PARF_MHI_CLOCK_RESET_CTRL)|BYPASS,pcie->parf+PARF_MHI_CLOCK_RESET_CTRL);
+ }
+ ret = qcom_pcie_phy_power_on(pcie);
+ l10_phy=ktime_get_ns();
 	if (ret)
 		goto err_deinit;
 
@@ -1460,7 +1535,10 @@ static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 
 	qcom_pcie_configure_ports(pcie);
 
-	qcom_pcie_perst_deassert(pcie);
+	l10_before=gpiod_get_raw_value_cansleep(pcie->reset);
+ l10_sys=readl(pcie->parf+PARF_SYS_CTRL);
+ qcom_pcie_perst_deassert(pcie);
+ l10_after=gpiod_get_raw_value_cansleep(pcie->reset);
 
 	if (pcie->cfg->ops->config_sid) {
 		ret = pcie->cfg->ops->config_sid(pcie);

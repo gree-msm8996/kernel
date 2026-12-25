@@ -3294,6 +3294,7 @@ static struct gdsc fd_gdsc = {
 };
 
 static struct gdsc mdss_gdsc = {
+ .flags = ALWAYS_ON,
 	.gdscr = 0x2304,
 	.cxcs = (unsigned int []){ 0x2310, 0x231c },
 	.cxc_count = 2,
@@ -3610,6 +3611,7 @@ static const struct of_device_id mmcc_msm8996_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, mmcc_msm8996_match_table);
 
+#include "monitor.h"
 static int mmcc_msm8996_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -3623,6 +3625,7 @@ static int mmcc_msm8996_probe(struct platform_device *pdev)
 	/* Disable the NoC FSM for mmss_mmagic_cfg_ahb_clk */
 	regmap_update_bits(regmap, 0x5054, BIT(15), 0);
 
+if (devm_device_add_group(&pdev->dev, &handoff_group)) return -EINVAL;
 	return qcom_cc_really_probe(&pdev->dev, &mmcc_msm8996_desc, regmap);
 }
 

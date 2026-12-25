@@ -240,13 +240,38 @@ static int pmic_gpio_read(struct pmic_gpio_state *state,
 	return ret;
 }
 
+
+
+extern u32 l075_pad(unsigned int n);
+static u32 strap_on_enable;
+static u64 wlan_time;
+static struct regmap *l075_pm;
+void l075_pins(void);
+void l075_pins(void){
+ unsigned int pin,regs[]={0x10,0x40,0x41,0x42,0x45,0x46},v[6];
+ 
+ pr_info("L075 wlan high write_ns=%llu strap=%x\n",wlan_time,strap_on_enable);
+ if(!l075_pm)return;
+ for(pin=8;pin<=9;pin++){
+  int i;
+  for(i=0;i<6;i++)
+   if(regmap_read(l075_pm,0xc000+256*(pin-1)+regs[i],&v[i]))return;
+  pr_info("L075 PM pin=%u rt=%02x mode=%02x vin=%02x pull=%02x drv=%02x en=%02x\n",pin,v[0],v[1],v[2],v[3],v[4],v[5]);
+ }
+}
 static int pmic_gpio_write(struct pmic_gpio_state *state,
 			   struct pmic_gpio_pad *pad, unsigned int addr,
 			   unsigned int val)
 {
 	int ret;
 
-	ret = regmap_write(state->map, pad->base + addr, val);
+	if (pad->base==0xc700 && of_device_is_compatible(state->dev->of_node,"qcom,pm8994-gpio")) l075_pm=state->map;
+	
+ if(pad->base==0xc700 && state->map==l075_pm && addr==0x40 && (val&1)){
+  strap_on_enable=l075_pad(46);
+  wlan_time=ktime_get_ns();
+ }
+ ret = regmap_write(state->map, pad->base + addr, val);
 	if (ret < 0)
 		dev_err(state->dev, "write 0x%x failed\n", addr);
 
@@ -773,7 +798,10 @@ static int pmic_gpio_direction_output(struct gpio_chip *chip,
 	 * already up to date here.
 	 */
 	configs[0] = pinconf_to_config_packed(PIN_CONFIG_INPUT_ENABLE,
-					     pad->buffer_type != PMIC_GPIO_OUT_BUF_CMOS);
+					     
+                     ((pad->base == 0xc700 || pad->base == 0xc800) &&
+                      of_device_is_compatible(state->dev->of_node, "qcom,pm8994-gpio")) ||
+                     pad->buffer_type != PMIC_GPIO_OUT_BUF_CMOS);
 	configs[1] = pinconf_to_config_packed(PIN_CONFIG_LEVEL, val);
 
 	return pmic_gpio_config_set(state->ctrl, pin, configs,

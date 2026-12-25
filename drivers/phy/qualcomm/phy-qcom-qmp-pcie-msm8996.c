@@ -403,6 +403,26 @@ static int qmp_pcie_msm8996_init(struct phy *phy)
 	return 0;
 }
 
+
+static struct qmp_phy *l075_lane;
+extern int l075_gate(void);
+u32 l075_rx(void);
+u32 l075_rx(void){return l075_lane?readl(l075_lane->rx+0x1a8):~0U;}
+void l075_measure(int phase);
+void l075_measure(int phase){
+ struct qmp_phy *q=l075_lane;
+ if(!q)return;
+ if(phase==0 || phase==1 || phase==20)
+  pr_info("L075 lane9 phase=%d epdiv=%x clken=%x sysbuf=%x start=%x idle=%x enables=%x deglitch=%x cal=%x/%x/%x\n",
+   phase,readl(q->serdes+0x74),readl(q->serdes+0x38),readl(q->serdes+0x40),
+   readl(q->pcs+8),readl(q->pcs+0x58),readl(q->rx+0x110),readl(q->rx+0x11c),
+   readl(q->rx+0x1cc),readl(q->rx+0x1d0),readl(q->rx+0x1d4));
+
+ pr_info("L075 phase=%d gate=%08x ref=%lu pipe=%lu ready=%x cmn=%x pcs=%x power=%x drive=%x rx=%x lvl=%x\n",
+ phase,l075_gate(),clk_get_rate(q->qmp->clks[2].clk),clk_get_rate(q->pipe_clk),
+ readl(q->serdes+0x190),readl(q->serdes+0x15c),readl(q->pcs+0x174),
+ readl(q->pcs+4),readl(q->pcs+0x54),readl(q->rx+0x1a8),readl(q->rx+0x118));
+}
 static int qmp_pcie_msm8996_power_on(struct phy *phy)
 {
 	struct qmp_phy *qphy = phy_get_drvdata(phy);
@@ -430,6 +450,34 @@ static int qmp_pcie_msm8996_power_on(struct phy *phy)
 		goto err_reset_lane;
 	}
 
+	if (!qphy->index) {
+		writel_relaxed(0x45, tx + 0x68); dsb(st); /* 45b27c */
+		writel_relaxed(0x6, tx + 0x94); dsb(st); /* 45b2a4 */
+		writel_relaxed(0x1c, rx + 0x110); dsb(st); /* 45b2cc */
+		writel_relaxed(0x17, rx + 0x118); dsb(st); /* 45b2f4 */
+		writel_relaxed(0x1, rx + 0xd8); dsb(st); /* 45b31c */
+		writel_relaxed(0x0, rx + 0xdc); dsb(st); /* 45b344 */
+		writel_relaxed(0xdb, rx + 0xe0); dsb(st); /* 45b36c */
+		writel_relaxed(0x18, rx + 0x120); dsb(st); /* 45b394 */
+		writel_relaxed(0x4, rx + 0x1c); dsb(st); /* 45b3bc */
+		writel_relaxed(0x4, rx + 0x10); dsb(st); /* 45b3e0 */
+		writel_relaxed(0x4c, pcs + 0x58); dsb(st); /* 45b408 */
+		writel_relaxed(0x0, pcs + 0xa0); dsb(st); /* 45b42c */
+		writel_relaxed(0x1, pcs + 0xa4); dsb(st); /* 45b450 */
+		writel_relaxed(0x5, pcs + 0xa8); dsb(st); /* 45b478 */
+		writel_relaxed(0x4b, rx + 0x48); dsb(st); /* 45b4a0 */
+		writel_relaxed(0x14, rx + 0x11c); dsb(st); /* 45b4c8 */
+		writel_relaxed(0x5, pcs + 0x54); dsb(st); /* 45b4ec */
+		writel_relaxed(0x2, pcs + 0x4); dsb(st); /* 45b514 */
+		writel_relaxed(0x0, pcs + 0x6c); dsb(st); /* 45b538 */
+		writel_relaxed(0xa3, pcs + 0x60); dsb(st); /* 45b560 */
+		writel_relaxed(0x19, rx + 0x118); dsb(st); /* 45b594 */
+		writel_relaxed(0xe, pcs + 0x28); dsb(st); /* 45b5bc */
+		writel_relaxed(0x3, pcs + 0x4); dsb(st); /* 45b5e4 */
+		usleep_range(10,11);
+		writel_relaxed(0x0, pcs + 0x0); dsb(st); /* 45b618 */
+		writel_relaxed(0xa, pcs + 0x8); dsb(st); /* 45b640 */
+	} else {
 	/* Tx, Rx, and PCS configurations */
 	qmp_configure_lane(qmp->dev, tx, cfg->tx_tbl, cfg->tx_tbl_num, 1);
 	qmp_configure_lane(qmp->dev, rx, cfg->rx_tbl, cfg->rx_tbl_num, 1);
@@ -451,6 +499,7 @@ static int qmp_pcie_msm8996_power_on(struct phy *phy)
 	qphy_setbits(pcs, cfg->regs[QPHY_START_CTRL],
 			PCS_START | PLL_READY_GATE_EN);
 
+	}
 	status = pcs + cfg->regs[QPHY_PCS_STATUS];
 	ret = readl_poll_timeout(status, val, !(val & PHYSTATUS), 200,
 				 PHY_INIT_COMPLETE_TIMEOUT);
@@ -459,6 +508,7 @@ static int qmp_pcie_msm8996_power_on(struct phy *phy)
 		goto err_disable_pipe_clk;
 	}
 
+	if (!qphy->index) l075_lane=qphy;
 	return 0;
 
 err_disable_pipe_clk:

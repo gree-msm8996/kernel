@@ -3081,6 +3081,13 @@ static struct clk_branch gcc_ufs_clkref_clk = {
 	},
 };
 
+
+static struct regmap *l075_gcc;
+int l075_gate(void);
+int l075_gate(void){
+ unsigned int v;
+ return (!l075_gcc || regmap_read(l075_gcc,0x88010,&v))?-1:v;
+}
 static struct clk_branch gcc_pcie_clkref_clk = {
 	.halt_reg = 0x88010,
 	.clkr = {
@@ -3235,6 +3242,7 @@ static struct gdsc usb30_gdsc = {
 };
 
 static struct gdsc pcie0_gdsc = {
+ .flags = ALWAYS_ON,
 	.gdscr = 0x6b004,
 	.pd = {
 		.name = "pcie0",
@@ -3259,6 +3267,7 @@ static struct gdsc pcie2_gdsc = {
 };
 
 static struct gdsc ufs_gdsc = {
+ .flags = ALWAYS_ON,
 	.gdscr = 0x75004,
 	.pd = {
 		.name = "ufs",
@@ -3620,6 +3629,7 @@ static int gcc_msm8996_probe(struct platform_device *pdev)
 	 */
 	regmap_update_bits(regmap, 0x52008, BIT(21), BIT(21));
 
+	l075_gcc=regmap;
 	return qcom_cc_really_probe(&pdev->dev, &gcc_msm8996_desc, regmap);
 }
 

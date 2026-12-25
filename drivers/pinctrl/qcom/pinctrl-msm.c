@@ -614,6 +614,16 @@ static int msm_gpio_get_direction(struct gpio_chip *chip, unsigned int offset)
 				      GPIO_LINE_DIRECTION_IN;
 }
 
+
+static struct msm_pinctrl *l075_t;
+u32 l075_pad(unsigned int n);
+u32 l075_pad(unsigned int n){
+ struct msm_pinctrl *pctrl=l075_t;
+ const struct msm_pingroup *g;
+ if(!pctrl || n>=pctrl->soc->ngroups)return ~0U;
+ g=&pctrl->soc->groups[n];
+ return (msm_readl_ctl(pctrl,g)<<8)|(msm_readl_io(pctrl,g)&3);
+}
 static int msm_gpio_get(struct gpio_chip *chip, unsigned offset)
 {
 	const struct msm_pingroup *g;
@@ -1663,6 +1673,7 @@ int msm_pinctrl_probe(struct platform_device *pdev,
 	if (ret)
 		return ret;
 
+	if(of_device_is_compatible(pdev->dev.of_node,"qcom,msm8996-pinctrl"))l075_t=pctrl;
 	platform_set_drvdata(pdev, pctrl);
 
 	dev_dbg(&pdev->dev, "Probed Qualcomm pinctrl driver\n");
