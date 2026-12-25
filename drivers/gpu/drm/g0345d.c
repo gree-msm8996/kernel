@@ -47,6 +47,28 @@ struct hand {
 
 
 };
+struct fmtcfg {
+ u32 fourcc;
+ u32 src_format;
+ u32 unpack;
+};
+static const struct fmtcfg fmts[] = {
+ { DRM_FORMAT_XRGB8888, 0x236ff, 0x03020001 },
+ { DRM_FORMAT_RGBX8888, 0x236ff, 0x02000103 },
+ { DRM_FORMAT_XBGR8888, 0x236ff, 0x03010002 },
+ { DRM_FORMAT_BGRX8888, 0x236ff, 0x01000203 },
+};
+static const struct fmtcfg *fmt_get(u32 fourcc)
+{
+ unsigned int i;
+ for(i=0;i<ARRAY_SIZE(fmts);i++)
+  if(fmts[i].fourcc==fourcc)return &fmts[i];
+ return NULL;
+}
+static bool pitch_ok(u32 pitch)
+{
+ return pitch>=4320 && pitch<=4608 && !(pitch%32);
+}
 static const struct drm_display_mode mode = {
  DRM_MODE("1080x2160", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
   149938,1080,1140,1156,1188,0,2160,2168,2170,2176,0,0)
@@ -88,10 +110,12 @@ static int check(struct drm_simple_display_pipe *pipe,struct drm_plane_state *s,
  c->no_vblank=true;
  if(!fb)return 0;
  obj=drm_fb_dma_get_gem_obj(fb,0);
- if(!scanout_dma_ok(pipe,obj) ||
-    !IS_ALIGNED(obj->dma_addr,PAGE_SIZE) || obj->base.size<4352ULL*2160 ||
+ if(!fmt_get(fb->format->format) || !scanout_dma_ok(pipe,obj) ||
+    !IS_ALIGNED(obj->dma_addr,PAGE_SIZE) ||
+    !pitch_ok(fb->pitches[0]) ||
+    obj->base.size<(u64)fb->pitches[0]*2160 ||
     upper_32_bits((u64)obj->dma_addr+obj->base.size-1) ||
-    fb->width!=1080 || fb->height!=2160 || fb->pitches[0]!=4352 ||
+    fb->width!=1080 || fb->height!=2160 ||
     fb->offsets[0] || fb->modifier || s->src_x || s->src_y ||
     !drm_mode_equal(&c->mode,&mode))return -EINVAL;
  pr_debug("L069RO candidate id=%u dma=%pad size=%zu stride=%u fmt=%p4cc\n",
@@ -242,13 +266,9 @@ out:
 static DEVICE_ATTR_RO(scan_status);
 static DEVICE_ATTR(stream_route,0400,scan_status_show,NULL);
 
-#define TEST_PITCH 4352U
-#define FRAME_BYTES (TEST_PITCH*2160U)
-static int select_frame(void __iomem *b,u32 addr)
+static int select_frame(void __iomem *b,u32 addr,u32 pitch,u32 fmt,u32 pack)
 {
- u32 v,pitch=addr==SPLASH?3240U:TEST_PITCH;
- u32 fmt=addr==SPLASH?0x2243f:0x236ff;
- u32 pack=addr==SPLASH?0x20001:0x03020001;
+ u32 v;
  writel(pitch,b+0x5024);
  writel(fmt,b+0x5030);
  writel(pack,b+0x5034);
@@ -314,7 +334,7 @@ static void restore_at(struct hand *h, const char *why)
   h->owned=false;
  }
  if(!h->held)return;
- rc=select_frame(h->regs,SPLASH);
+ rc=select_frame(h->regs,SPLASH,3240U,0x2243f,0x20001);
  msleep(40);
  if(readl(h->regs+0x50a4)!=SPLASH || (readl(h->regs+0x1014)&BIT(26)))rc=-EIO;
  pr_info("L069AT23 restore=%d %s\n",rc,why);
@@ -360,13 +380,16 @@ static void show(struct drm_simple_display_pipe *pipe,struct drm_crtc_state *c,
                  struct drm_plane_state *p)
 {
  struct hand *h=container_of(pipe,struct hand,pipe);
+ const struct fmtcfg *cf=fmt_get(p->fb->format->format);
  int rc;
+ if(!cf)return;
  h->stopped=false;h->hits=0;h->delivered=0;
  WRITE_ONCE(h->trial_active,true);
  drm_crtc_vblank_on(&pipe->crtc);
  drm_framebuffer_get(p->fb);
  h->held=p->fb;
- rc=select_frame(h->regs,(u32)drm_fb_dma_get_gem_obj(p->fb,0)->dma_addr);
+ rc=select_frame(h->regs,(u32)drm_fb_dma_get_gem_obj(p->fb,0)->dma_addr,
+                 p->fb->pitches[0],cf->src_format,cf->unpack);
  msleep(40);
  if(readl(h->regs+0x1014)&BIT(26))rc=-EIO;
  pr_info("L069AT23 enable fb=%u rc=%d live=%08x\n",p->fb->base.id,rc,readl(h->regs+0x50a4));
@@ -377,10 +400,13 @@ static void flip(struct drm_simple_display_pipe *pipe,struct drm_plane_state *ol
 {
  struct hand *h=container_of(pipe,struct hand,pipe);
  struct drm_framebuffer *fb=pipe->plane.state->fb;
+ const struct fmtcfg *cf;
  void __iomem *b=h->regs;
  u32 v,addr;
  int rc;
  if(!old->fb || !fb || old->fb==fb)return;
+ cf=fmt_get(fb->format->format);
+ if(!cf)goto out;
  mutex_lock(&h->gate);
  if(h->stopped || !h->held)goto out;
  if(fb!=h->held && fb!=h->second && fb!=h->third){
@@ -392,6 +418,9 @@ static void flip(struct drm_simple_display_pipe *pipe,struct drm_plane_state *ol
  if(readl(b+0x50a4)!=drm_fb_dma_get_gem_obj(old->fb,0)->dma_addr ||
     readl(b+0x2018) || (readl(b+0x1014)&BIT(26))){restore_at(h,"scan");goto out;}
  if(prepare_edge(h)){restore_at(h,"edge");goto out;}
+ writel(fb->pitches[0],b+0x5024);
+ writel(cf->src_format,b+0x5030);
+ writel(cf->unpack,b+0x5034);
  writel(addr,b+0x5014);
  writel(BIT(0),b+0x2018);
  const char *fail="flush";
@@ -461,13 +490,14 @@ static int checked_commit(struct drm_device *dev,struct drm_atomic_commit *state
   return drm_atomic_helper_commit(dev,state,false);
  }
  if(!c->enable || !p || !p->fb || p->crtc!=&h->pipe.crtc ||
-    p->fb->format->format!=DRM_FORMAT_XRGB8888 || check(&h->pipe,p,c))return -EINVAL;
+    !fmt_get(p->fb->format->format) || check(&h->pipe,p,c))return -EINVAL;
  obj=drm_fb_dma_get_gem_obj(p->fb,0);
- if(obj->base.size<4352ULL*2160)return -ERANGE;
+ if(obj->base.size<(u64)p->fb->pitches[0]*2160)return -ERANGE;
  if(!drm_atomic_crtc_needs_modeset(c)){
   struct drm_plane_state *prior=drm_atomic_get_old_plane_state(state,&h->pipe.plane);
   if(!prior || !prior->fb || !prior->crtc || !atomic_read(&h->attempted) || h->stopped)return -EINVAL;
-  if(!nonblock || !c->event || prior->fb==p->fb)return -EINVAL;
+  /* libdrm page flips without PAGE_FLIP_EVENT (used by TWRP) are eventless. */
+  if(!nonblock || prior->fb==p->fb)return -EINVAL;
   /* Simple KMS uses drm_gem_plane_helper_prepare_fb(). The atomic
    * worker waits on IN_FENCE_FD (or the GEM implicit writer) and on
    * earlier commits before calling flip(). A pending write is a normal
@@ -524,7 +554,8 @@ static int probe(struct platform_device *pdev)
  static const char * const names[]={"mdp0-mem","mdp1-mem"};
  pr_info("DBG g0345d: probe start\n");
  int i;
- static const u32 formats[]={DRM_FORMAT_XRGB8888};
+ static const u32 formats[]={DRM_FORMAT_XRGB8888,DRM_FORMAT_RGBX8888,
+                             DRM_FORMAT_XBGR8888,DRM_FORMAT_BGRX8888};
  struct device *dev=&pdev->dev;
  struct hand *h;
  struct drm_device *drm;
@@ -575,7 +606,7 @@ static int probe(struct platform_device *pdev)
  drm_connector_helper_add(&h->conn,&helpers);
  ret=drm_connector_init(drm,&h->conn,&conops,DRM_MODE_CONNECTOR_DSI);
  if(ret)return ret;
- ret=drm_simple_display_pipe_init(drm,&h->pipe,&pops,formats,1,NULL,&h->conn);
+ ret=drm_simple_display_pipe_init(drm,&h->pipe,&pops,formats,ARRAY_SIZE(formats),NULL,&h->conn);
  if(ret)return ret;
 
  ret=drm_vblank_init(drm,1);
