@@ -7,6 +7,8 @@
 #include <sound/soc-dapm.h>
 #include <sound/pcm.h>
 #include "common.h"
+#include "qdsp6/q6afe.h"
+#include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
 
 #define SLIM_MAX_TX_PORTS 16
 #define SLIM_MAX_RX_PORTS 16
@@ -36,6 +38,7 @@ static int msm_snd_hw_params(struct snd_pcm_substream *substream,
 	u32 rx_ch_cnt = 0, tx_ch_cnt = 0;
 	int ret = 0;
 
+	if (cpu_dai->id == QUATERNARY_MI2S_RX) return 0;
 	ret = snd_soc_dai_get_channel_map(codec_dai,
 				&tx_ch_cnt, tx_ch, &rx_ch_cnt, rx_ch);
 	if (ret != 0 && ret != -ENOTSUPP) {
@@ -59,7 +62,32 @@ end:
 	return ret;
 }
 
+static int g3_quat_startup(struct snd_pcm_substream *substream)
+{
+ struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+ struct snd_soc_dai *cpu = snd_soc_rtd_to_cpu(rtd, 0);
+ int ret;
+ if (cpu->id != QUATERNARY_MI2S_RX)
+  return 0;
+ ret = snd_soc_dai_set_fmt(cpu, SND_SOC_DAIFMT_BP_FP | SND_SOC_DAIFMT_I2S);
+ if (ret) return ret;
+ ret = snd_soc_dai_set_sysclk(cpu, Q6AFE_LPASS_CLK_ID_QUAD_MI2S_IBIT,
+                               48000 * 2 * 16, SNDRV_PCM_STREAM_PLAYBACK);
+ dev_info(cpu->dev, "L097 QUAT BCLK 1536000 rc=%d\\n", ret);
+ return ret;
+}
+
+static void g3_quat_shutdown(struct snd_pcm_substream *substream)
+{
+ struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+ struct snd_soc_dai *cpu = snd_soc_rtd_to_cpu(rtd, 0);
+ if (cpu->id == QUATERNARY_MI2S_RX)
+  snd_soc_dai_set_sysclk(cpu, Q6AFE_LPASS_CLK_ID_QUAD_MI2S_IBIT, 0, SNDRV_PCM_STREAM_PLAYBACK);
+}
+
 static const struct snd_soc_ops apq8096_ops = {
+ .startup = g3_quat_startup,
+ .shutdown = g3_quat_shutdown,
 	.hw_params = msm_snd_hw_params,
 };
 
@@ -79,6 +107,7 @@ static int apq8096_init(struct snd_soc_pcm_runtime *rtd)
 					    134, 135, 136, 137, 138, 139,
 					    140, 141, 142, 143};
 
+	if (snd_soc_rtd_to_cpu(rtd, 0)->id == QUATERNARY_MI2S_RX) return 0;
 	snd_soc_dai_set_channel_map(codec_dai, ARRAY_SIZE(tx_ch),
 					tx_ch, ARRAY_SIZE(rx_ch), rx_ch);
 

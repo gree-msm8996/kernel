@@ -4745,29 +4745,39 @@ static void wcd9335_enable_sido_buck(struct snd_soc_component *component)
 
 static int wcd9335_enable_efuse_sensing(struct snd_soc_component *comp)
 {
+	struct wcd9335_codec *wcd = dev_get_drvdata(comp->dev);
+	unsigned int status;
+	int ret;
+
 	_wcd9335_codec_enable_mclk(comp, true);
-	snd_soc_component_update_bits(comp,
+	ret = snd_soc_component_update_bits(comp,
 				WCD9335_CHIP_TIER_CTRL_EFUSE_CTL,
 				WCD9335_CHIP_TIER_CTRL_EFUSE_EN_MASK,
 				WCD9335_CHIP_TIER_CTRL_EFUSE_ENABLE);
+	if (ret < 0)
+		goto out;
 	/*
 	 * 5ms sleep required after enabling efuse control
 	 * before checking the status.
 	 */
 	usleep_range(5000, 5500);
 
-	if (!(snd_soc_component_read(comp,
-					WCD9335_CHIP_TIER_CTRL_EFUSE_STATUS) &
-					WCD9335_CHIP_TIER_CTRL_EFUSE_EN_MASK))
-		WARN(1, "%s: Efuse sense is not complete\n", __func__);
-
+	ret = regmap_read(wcd->regmap, WCD9335_CHIP_TIER_CTRL_EFUSE_STATUS, &status);
+	if (ret)
+		goto out;
+	if (!(status & WCD9335_CHIP_TIER_CTRL_EFUSE_EN_MASK)) {
+		dev_err(comp->dev, "L095 efuse status=%#x, skipping SIDO\n", status);
+		ret = -ETIMEDOUT;
+		goto out;
+	}
 	wcd9335_enable_sido_buck(comp);
+out:
 	_wcd9335_codec_enable_mclk(comp, false);
 
-	return 0;
+	return ret;
 }
 
-static void wcd9335_codec_init(struct snd_soc_component *component)
+static int wcd9335_codec_init(struct snd_soc_component *component)
 {
 	struct wcd9335_codec *wcd = dev_get_drvdata(component->dev);
 	int i;
@@ -4786,7 +4796,7 @@ static void wcd9335_codec_init(struct snd_soc_component *component)
 					wcd9335_codec_reg_init[i].mask,
 					wcd9335_codec_reg_init[i].val);
 
-	wcd9335_enable_efuse_sensing(component);
+	return wcd9335_enable_efuse_sensing(component);
 }
 
 static int wcd9335_codec_probe(struct snd_soc_component *component)
@@ -4805,7 +4815,9 @@ static int wcd9335_codec_probe(struct snd_soc_component *component)
 	wcd->hph_mode = CLS_H_HIFI;
 	wcd->component = component;
 
-	wcd9335_codec_init(component);
+	ret = wcd9335_codec_init(component);
+	if (ret)
+		goto free_clsh_ctrl;
 
 	for (i = 0; i < NUM_CODEC_DAIS; i++)
 		INIT_LIST_HEAD(&wcd->dai[i].slim_ch_list);
