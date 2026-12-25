@@ -134,7 +134,8 @@ static struct usb_configuration serial_config_driver = {
 	/* .label = f(use_acm) */
 	/* .bConfigurationValue = f(use_acm) */
 	/* .iConfiguration = DYNAMIC */
-	.bmAttributes	= USB_CONFIG_ATT_SELFPOWER,
+	.bmAttributes = USB_CONFIG_ATT_ONE,
+ .MaxPower = 500,
 };
 
 static struct usb_function_instance *fi_serial[MAX_U_SERIAL_PORTS];
