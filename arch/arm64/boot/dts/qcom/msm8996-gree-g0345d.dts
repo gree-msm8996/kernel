@@ -1,10 +1,375 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Gree G0345D (格力手机 G3), Qualcomm MSM8996 Pro / Snapdragon 820.
+ *
+ * Board description for the mainline 7.3.8 Android-15 port.  The display is
+ * kept alive through the bootloader hand-off pipeline (g0345d KMS + DCS
+ * backlight) instead of reprogramming the DSI PHY/panel from scratch.
+ */
+
 /dts-v1/;
 
 #include "msm8996.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/spmi/spmi.h>
 
 / {
 	model = "Gree G0345D";
 	compatible = "gree,g0345d", "qcom,msm8996";
 	chassis-type = "handset";
+
+	/* Values from the stock G0345D DTB, required by LK/ABL DTB matching. */
+	qcom,msm-id = <0xf6 0x30001>;
+	qcom,board-id = <0x08 0x00>;
+	qcom,pmic-id = <0x20009 0x10013 0x00 0x00>;
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0 0x80000000 1 0>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* DFPS iframe scratch (stock 4 KiB reservation). */
+		dfps_region: dfps@83400000 {
+			label = "dfps_data_mem";
+			reg = <0 0x83400000 0 0x1000>;
+			no-map;
+		};
+
+		/* Bootloader continuous splash framebuffer (36 MiB). */
+		splash_region: framebuffer@83401000 {
+			label = "cont_splash_region";
+			reg = <0 0x83401000 0 0x23ff000>;
+			no-map;
+		};
+
+		/* XBL/TZ high-DDR image and SMEM. */
+		removed_regions: removed@85800000 {
+			compatible = "removed-dma-pool";
+			no-map;
+			reg = <0 0x85800000 0 0x3000000>;
+		};
+
+		/* NON-HLOS modem image region, loaded by TZ. */
+		modem_region: modem@88800000 {
+			compatible = "removed-dma-pool";
+			no-map;
+			reg = <0 0x88800000 0 0x6200000>;
+		};
+
+		/* TZ runtime pool and aboot scratch. */
+		peripheral_region: peripheral@8ea00000 {
+			compatible = "removed-dma-pool";
+			no-map;
+			reg = <0 0x8ea00000 0 0x2d00000>;
+		};
+
+		/* Running aboot image (1 MiB partition plus guard). */
+		abl_region: abl@91600000 {
+			compatible = "removed-dma-pool";
+			no-map;
+			reg = <0 0x91600000 0 0x110000>;
+		};
+
+		/* HDMI splash reservation from the stock DTB. */
+		splash_hdmi_region: splash_hdmi@b1c00000 {
+			label = "cont_splash_mem_hdmi";
+			reg = <0 0xb1c00000 0 0x23ff000>;
+			no-map;
+		};
+
+		/* Top of 4 GiB dynamic DMA / secure pools. */
+		dyn_pools_region: dynpools@178c00000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <1 0x78c00000 0 0x7400000>;
+			no-map;
+		};
+
+		/*
+		 * Display scanout CMA, must match the fixed range expected by
+		 * drivers/gpu/drm/g0345d.c: 72 MiB at 0xfb800000..0x100000000.
+		 */
+		display_cma: cma@fb800000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			linux,cma-default;
+			reg = <0 0xfb800000 0 0x4800000>;
+		};
+
+		/* Persistent ramoops slot shared with legacy 4.4/TWRP at 0x92900000. */
+		ramoops_mem: ramoops_mem@92900000 {
+			label = "ramoops_mem";
+			reg = <0 0x92900000 0 0x00100000>;
+		};
+	};
+
+	/*
+	 * Temporary fixed supplies for the Synaptics RMI4 touch controller.
+	 * The bootloader leaves PM8994 L14/L22 enabled, so these keep the
+	 * mainline RMI4 driver probeable before the PMIC regulators are wired.
+	 */
+	touch_vdd: regulator-touch-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-vdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	touch_vio: regulator-touch-vio {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-vio";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+
+	/*
+	 * Bootloader hand-off MDP5/KMS pipe.  The driver expects a single
+	 * 1 MiB mapping covering MDSS (0x900000..0xa00000), the MDSS interrupt
+	 * and the two MDP memory interconnect paths.
+	 */
+	display_handoff: display-handoff@900000 {
+		compatible = "gree,g0345d-mdp5-handoff";
+		reg = <0 0x00900000 0 0x00100000>;
+		interrupts = <GIC_SPI 83 IRQ_TYPE_LEVEL_HIGH>;
+		power-domains = <&mmcc MDSS_GDSC>;
+		interconnects = <&mnoc MASTER_MDP_PORT0 &bimc SLAVE_EBI_CH0>,
+				<&mnoc MASTER_MDP_PORT1 &bimc SLAVE_EBI_CH0>;
+		interconnect-names = "mdp0-mem", "mdp1-mem";
+		status = "okay";
+	};
+
+	/* FT8716 DCS brightness control in the DSI0 command FIFO window. */
+	backlight_handoff: backlight-handoff@994000 {
+		compatible = "gree,g0345d-dcs-handoff";
+		reg = <0 0x00994000 0 0x00000400>;
+		status = "okay";
+	};
+
+	ramoops {
+		compatible = "ramoops";
+		status = "okay";
+		memory-region = <&ramoops_mem>;
+		console-size = <0 0x00080000>;
+		pmsg-size = <0 0x00040000>;
+		record-size = <0 0x00008000>;
+		ftrace-size = <0 0x00020000>;
+	};
+};
+
+/* PM8994 PON + PMIC watchdog.  The bootloader leaves the PON watchdog
+ * running on this board; without a driver petting PON_PMIC_WD_RESET_PET
+ * the PMIC performs a hard reset after the watchdog expires.
+ */
+&spmi_bus {
+	pmic@0 {
+		compatible = "qcom,pm8994", "qcom,spmi-pmic";
+		reg = <0x0 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pm8994_pon: pon@800 {
+			compatible = "qcom,pm8916-pon";
+			reg = <0x800>;
+
+			watchdog {
+				compatible = "qcom,pm8916-wdt";
+				timeout-sec = <30>;
+			};
+		};
+
+	};
+};
+
+/* APSS watchdog (qcom,msm-watchdog on 4.4, kpss layout).  LK arms it
+ * before hand-off, so mainline must take it over or the board resets
+ * roughly 14 seconds after bootloader start (observed as a boot loop).
+ */
+&soc {
+	watchdog@9830000 {
+		compatible = "qcom,kpss-wdt";
+		reg = <0x9830000 0x1000>;
+		clocks = <&sleep_clk>;
+		timeout-sec = <10>;
+	};
+};
+
+&tlmm {
+	touchscreen_default: touchscreen-default-state {
+		irq-pins {
+			pins = "gpio125";
+			function = "gpio";
+			drive-strength = <16>;
+			bias-pull-up;
+		};
+
+		reset-pins {
+			pins = "gpio89";
+			function = "gpio";
+			drive-strength = <16>;
+			bias-disable;
+		};
+	};
+
+	touchscreen_sleep: touchscreen-sleep-state {
+		irq-pins {
+			pins = "gpio125";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio89";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&ufshc {
+	status = "okay";
+};
+
+&blsp2_i2c6 {
+	status = "okay";
+	clock-frequency = <100000>;
+
+	/* Touch traffic is tiny; keep QUP6 on the PIO path instead of depending
+	 * on the remoteproc BAM DMA controller during early probe. */
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+
+	/* Synaptics DSX/RMI4 controller on BLSP2 QUP6 (i2c_12), slave 0x4b. */
+	touchscreen@4b {
+		compatible = "syna,rmi4-i2c";
+		reg = <0x4b>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <125 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 89 GPIO_ACTIVE_LOW>;
+		syna,skip-regulators;
+		syna,startup-delay-ms = <0>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&touchscreen_default>;
+		pinctrl-1 = <&touchscreen_sleep>;
+	};
+};
+
+/*
+ * Keep GPU disabled during initial bring-up. gpu_gx GDSC currently fails to
+ * power up and its asynchronous power-off path stalls early deferred probing.
+ */
+&gpu {
+	status = "disabled";
+};
+
+/* Keep all SMMUs disabled during initial bring-up.  The bootloader leaves
+ * the display/MDP pipeline live, and reprogramming mdp_smmu from mainline
+ * (which does not own the inherited display state) triggers an immediate
+ * PS_HOLD reset.  None of the devices needed for the first userspace
+ * bring-up (UART, USB, UFS, touch I2C) sit behind these SMMUs.
+ */
+&lpass_q6_smmu {
+	status = "disabled";
+};
+
+&mdp_smmu {
+	status = "disabled";
+};
+
+&venus_smmu {
+	status = "disabled";
+};
+
+&vfe_smmu {
+	status = "disabled";
+};
+
+&adreno_smmu {
+	status = "disabled";
+};
+
+&usb3 {
+	status = "okay";
+	resets = <&gcc GCC_USB_30_BCR>;
+	reset-names = "core_reset";
+};
+
+&usb3_dwc3 {
+	dr_mode = "peripheral";
+	phys = <&hsusb_phy1>, <&usb3phy>;
+	phy-names = "usb2-phy", "usb3-phy";
+	maximum-speed = "high-speed";
+	snps,is-utmi-l1-suspend;
+	snps,usb2-gadget-lpm-disable;
+	snps,u2exit_lfps_quirk;
+	snps,hird-threshold = /bits/ 8 <0>;
+};
+
+&rpm_requests {
+	regulators {
+		compatible = "qcom,rpm-pm8994-regulators";
+
+		/*
+		 * Stock G0345D drives qusb vdd from the RPM voltage-corner
+		 * resource smpa2 (pm8994_s2_corner): corner 1..7, no uV key.
+		 */
+		vreg_s2a_corner: s2 {
+			qcom,use-voltage-corner;
+			regulator-name = "vreg_s2a_corner";
+			regulator-min-microvolt = <4>;
+			regulator-max-microvolt = <7>;
+		};
+
+		/* Stock qusb vdda18-supply = pm8994 L12 (1.8V). */
+		vreg_l12a_1p8: l12 {
+			regulator-name = "vreg_l12a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-allow-set-load;
+		};
+
+		/* Stock qusb vdda33-supply = pm8994 L24 (3.075V). */
+		vreg_l24a_3p075: l24 {
+			regulator-name = "vreg_l24a_3p075";
+			regulator-min-microvolt = <3075000>;
+			regulator-max-microvolt = <3075000>;
+			regulator-allow-set-load;
+		};
+
+		/* Stock ssphy qmp vdd-supply = pm8994 L28 (0.925V). */
+		vreg_l28a_0p925: l28 {
+			regulator-name = "vreg_l28a_0p925";
+			regulator-min-microvolt = <925000>;
+			regulator-max-microvolt = <925000>;
+		};
+	};
+};
+
+&hsusb_phy1 {
+	compatible = "gree,g0345d-qusb2-phy", "qcom,msm8996-qusb2-phy";
+	status = "okay";
+	vdd-supply = <&vreg_s2a_corner>;
+	vdda-pll-supply = <&vreg_l12a_1p8>;
+	vdda-phy-dpdm-supply = <&vreg_l24a_3p075>;
+};
+
+&usb3phy {
+	status = "okay";
+	vdda-phy-supply = <&vreg_l28a_0p925>;
+	vdda-pll-supply = <&vreg_l12a_1p8>;
 };

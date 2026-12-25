@@ -1712,6 +1712,7 @@ static int qup_i2c_probe(struct platform_device *pdev)
 	qup->dev = &pdev->dev;
 	init_completion(&qup->xfer);
 	platform_set_drvdata(pdev, qup);
+	dev_info(qup->dev, "DBG qup: probe start\n");
 
 	if (scl_freq) {
 		dev_notice(qup->dev, "Using override frequency of %u\n", scl_freq);
@@ -1719,10 +1720,11 @@ static int qup_i2c_probe(struct platform_device *pdev)
 	} else {
 		ret = device_property_read_u32(qup->dev, "clock-frequency", &clk_freq);
 		if (ret) {
-			dev_notice(qup->dev, "using default clock-frequency %d",
+			dev_notice(qup->dev, "using default clock-frequency %d\n",
 				DEFAULT_CLK_FREQ);
 		}
 	}
+	dev_info(qup->dev, "DBG qup: after freq %u\n", clk_freq);
 
 	if (device_is_compatible(&pdev->dev, "qcom,i2c-qup-v1.1.1")) {
 		qup->adap.algo = &qup_i2c_algo;
@@ -1840,6 +1842,7 @@ nodma:
 		src_clk_freq = clk_get_rate(qup->clk);
 	}
 	qup->src_clk_freq = src_clk_freq;
+	dev_info(qup->dev, "DBG qup: clocks enabled rate=%u\n", src_clk_freq);
 
 	/*
 	 * Bootloaders might leave a pending interrupt on certain QUP's,
@@ -1847,6 +1850,7 @@ nodma:
 	 */
 	writel(1, qup->base + QUP_SW_RESET);
 	ret = qup_i2c_poll_state_valid(qup);
+	dev_info(qup->dev, "DBG qup: state_valid=%d\n", ret);
 	if (ret)
 		goto fail;
 
@@ -1939,7 +1943,9 @@ nodma:
 	pm_runtime_set_active(qup->dev);
 	pm_runtime_enable(qup->dev);
 
+	dev_info(qup->dev, "DBG qup: add_adapter begin\n");
 	ret = i2c_add_adapter(&qup->adap);
+	dev_info(qup->dev, "DBG qup: add_adapter ret=%d\n", ret);
 	if (ret)
 		goto fail_runtime;
 

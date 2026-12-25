@@ -63,9 +63,11 @@ static int pm8916_wdt_stop(struct watchdog_device *wdev)
 static int pm8916_wdt_ping(struct watchdog_device *wdev)
 {
 	struct pm8916_wdt *wdt = watchdog_get_drvdata(wdev);
-
-	return regmap_write(wdt->regmap, wdt->baseaddr + PON_PMIC_WD_RESET_PET,
-			    WATCHDOG_PET_BIT);
+	int rc = regmap_write(wdt->regmap,
+			      wdt->baseaddr + PON_PMIC_WD_RESET_PET,
+			      WATCHDOG_PET_BIT);
+	pr_info_ratelimited("G0345D PMIC WDT ping rc=%d\n", rc);
+	return rc;
 }
 
 static int pm8916_wdt_configure_timers(struct watchdog_device *wdev)
@@ -192,6 +194,20 @@ static int pm8916_wdt_probe(struct platform_device *pdev)
 		return err;
 	}
 
+	{
+		unsigned int wrs1 = 0, wrs2 = 0, s1t = 0, s2t = 0;
+		regmap_read(wdt->regmap, wdt->baseaddr + 0x0a, &wrs1);
+		regmap_read(wdt->regmap, wdt->baseaddr + 0x0b, &wrs2);
+		regmap_read(wdt->regmap, wdt->baseaddr + PON_PMIC_WD_RESET_S1_TIMER, &s1t);
+		regmap_read(wdt->regmap, wdt->baseaddr + PON_PMIC_WD_RESET_S2_TIMER, &s2t);
+		err = regmap_read(wdt->regmap, wdt->baseaddr + PON_PMIC_WD_RESET_S2_CTL2, &val);
+		if (err) {
+			dev_err(dev, "failed to check if watchdog is active: %d\n", err);
+			return err;
+		}
+		dev_info(dev, "G0345D PMIC WDT poff=%#x %#x warm=%#x %#x s2ctl2=%#x s1t=%#x s2t=%#x\n",
+			 poff[0], poff[1], wrs1, wrs2, val, s1t, s2t);
+	}
 	dev_dbg(dev, "POFF reason: %#x %#x\n", poff[0], poff[1]);
 	if (poff[0] & PON_POFF_REASON1_PMIC_WD)
 		wdt->wdev.bootstatus |= WDIOF_CARDRESET;
@@ -199,13 +215,6 @@ static int pm8916_wdt_probe(struct platform_device *pdev)
 		wdt->wdev.bootstatus |= WDIOF_POWERUNDER;
 	if (poff[1] & PON_POFF_REASON2_OTST3)
 		wdt->wdev.bootstatus |= WDIOF_OVERHEAT;
-
-	err = regmap_read(wdt->regmap, wdt->baseaddr + PON_PMIC_WD_RESET_S2_CTL2,
-			  &val);
-	if (err)  {
-		dev_err(dev, "failed to check if watchdog is active: %d\n", err);
-		return err;
-	}
 	if (val & S2_RESET_EN_BIT)
 		set_bit(WDOG_HW_RUNNING, &wdt->wdev.status);
 
@@ -229,6 +238,8 @@ static int pm8916_wdt_probe(struct platform_device *pdev)
 
 	watchdog_init_timeout(&wdt->wdev, 0, dev);
 	pm8916_wdt_configure_timers(&wdt->wdev);
+	if (test_bit(WDOG_HW_RUNNING, &wdt->wdev.status))
+		pm8916_wdt_ping(&wdt->wdev);
 
 	return devm_watchdog_register_device(dev, &wdt->wdev);
 }

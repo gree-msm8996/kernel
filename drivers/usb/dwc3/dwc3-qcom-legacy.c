@@ -86,6 +86,7 @@ struct dwc3_qcom {
 	struct notifier_block	host_nb;
 
 	enum usb_dr_mode	mode;
+	bool			select_utmi_clk;
 	bool			is_suspended;
 	bool			pm_suspended;
 	struct icc_path		*icc_path_ddr;
@@ -531,6 +532,55 @@ static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom)
 			  PIPE_UTMI_CLK_DIS);
 }
 
+static void dwc3_qcom_qscratch_reinit(struct dwc3_qcom *qcom)
+{
+	u32 gcfg0, cg0, hcfg0, scfg0, gcfg1, cg1, hcfg1, scfg1;
+
+	gcfg0 = readl(qcom->qscratch_base + QSCRATCH_GENERAL_CFG);
+	cg0 = readl(qcom->qscratch_base + 0x28);
+	hcfg0 = readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
+	scfg0 = readl(qcom->qscratch_base + QSCRATCH_SS_PHY_CTRL);
+
+	/* Downstream msm8996 re-applies these after every core soft reset. */
+	if (qcom->select_utmi_clk) {
+		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
+				  PIPE_UTMI_CLK_DIS);
+		usleep_range(2, 5);
+		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
+				  PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW);
+		usleep_range(2, 5);
+		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
+				  PIPE_UTMI_CLK_DIS);
+	}
+	/* Enable RAM master clocks (downstream qscratch_reg_init). */
+	writel(cg0 | 0x18, qcom->qscratch_base + 0x28);
+	if (qcom->mode != USB_DR_MODE_HOST)
+		dwc3_qcom_vbus_override_enable(qcom, true);
+
+	gcfg1 = readl(qcom->qscratch_base + QSCRATCH_GENERAL_CFG);
+	cg1 = readl(qcom->qscratch_base + 0x28);
+	hcfg1 = readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
+	scfg1 = readl(qcom->qscratch_base + QSCRATCH_SS_PHY_CTRL);
+	dev_info(qcom->dev,
+		 "G0345D qscratch reinit gcfg=%08x->%08x cg=%08x->%08x hs=%08x->%08x ss=%08x->%08x\n",
+		 gcfg0, gcfg1, cg0, cg1, hcfg0, hcfg1, scfg0, scfg1);
+}
+
+void dwc3_qcom_reinit_qscratch(struct device *dev)
+{
+	struct dwc3_qcom *qcom;
+
+	if (!dev || !dev->of_node ||
+	    !of_device_is_compatible(dev->of_node, "qcom,dwc3"))
+		return;
+	if (!dev->driver)
+		return;
+	qcom = dev_get_drvdata(dev);
+	if (!qcom || !qcom->qscratch_base)
+		return;
+	dwc3_qcom_qscratch_reinit(qcom);
+}
+
 static int dwc3_qcom_request_irq(struct dwc3_qcom *qcom, int irq,
 				 const char *name)
 {
@@ -765,12 +815,17 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed to deassert resets, err=%d\n", ret);
 		goto reset_assert;
 	}
+	dev_info(dev, "G0345D usb3 resets present=%d status=%d\n",
+		 !!qcom->resets, qcom->resets ? reset_control_status(qcom->resets) : -1);
 
 	ret = dwc3_qcom_clk_init(qcom, of_clk_get_parent_count(np));
 	if (ret) {
 		dev_err_probe(dev, ret, "failed to get clocks\n");
 		goto reset_assert;
 	}
+	for (i = 0; i < qcom->num_clocks; i++)
+		dev_info(dev, "G0345D clock[%d] rate=%lu\n", i,
+			 clk_get_rate(qcom->clks[i]));
 
 	qcom->qscratch_base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(qcom->qscratch_base)) {
@@ -788,10 +843,36 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	 * Disable pipe_clk requirement if specified. Used when dwc3
 	 * operates without SSPHY and only HS/FS/LS modes are supported.
 	 */
+	/* Downstream msm8996: AHB2PHY one read/write wait state before PHY init */
+	{
+		void __iomem *ahb2 = devm_ioremap(dev, 0x7416000, 0x400);
+		if (ahb2) {
+			u32 top = readl(ahb2 + 0x10);
+			if (top != 0x11) {
+				writel(0x11, ahb2 + 0x10);
+				mb();
+			}
+			dev_info(dev, "G0345D ahb2phy top_cfg=%08x->%08x\n",
+				 top, readl(ahb2 + 0x10));
+		}
+	}
+
 	ignore_pipe_clk = device_property_read_bool(dev,
 				"qcom,select-utmi-as-pipe-clk");
-	if (ignore_pipe_clk)
+	qcom->select_utmi_clk = ignore_pipe_clk;
+	if (ignore_pipe_clk) {
+		u32 gcfg, hcfg;
 		dwc3_qcom_select_utmi_clk(qcom);
+		gcfg = readl(qcom->qscratch_base + QSCRATCH_GENERAL_CFG);
+		hcfg = readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
+		/* G0345D: downstream enables RAM master clocks in CGCTL (bits 0x18) */
+		{
+			u32 cgctl = readl(qcom->qscratch_base + 0x28);
+			writel(cgctl | 0x18, qcom->qscratch_base + 0x28);
+			dev_info(dev, "G0345D qscratch general_cfg=%08x hs_phy_ctrl=%08x cgctl=%08x->%08x\n",
+				 gcfg, hcfg, cgctl, readl(qcom->qscratch_base + 0x28));
+		}
+	}
 
 	ret = dwc3_qcom_of_register_core(pdev);
 	if (ret) {

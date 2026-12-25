@@ -1494,17 +1494,24 @@ static int platform_probe(struct device *_dev)
 	if (unlikely(drv->probe == platform_probe_fail))
 		return -ENXIO;
 
+	pr_info("DBG pp: enter %s\n", dev_name(_dev));
 	ret = of_clk_set_defaults(_dev->of_node, false);
+	pr_info("DBG pp: clk %s ret=%d\n", dev_name(_dev), ret);
 	if (ret < 0)
 		return ret;
 
+	pr_info("DBG pp: pm begin %s\n", dev_name(_dev));
 	ret = dev_pm_domain_attach(_dev, PD_FLAG_ATTACH_POWER_ON |
 					 PD_FLAG_DETACH_POWER_OFF);
+	pr_info("DBG pp: pm %s ret=%d\n", dev_name(_dev), ret);
 	if (ret)
 		goto out;
 
-	if (drv->probe)
+	if (drv->probe) {
+		pr_info("DBG pp: probe begin %s\n", dev_name(_dev));
 		ret = drv->probe(dev);
+		pr_info("DBG pp: probe end %s ret=%d\n", dev_name(_dev), ret);
+	}
 
 out:
 	if (drv->prevent_deferred_probe && ret == -EPROBE_DEFER) {

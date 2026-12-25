@@ -2124,6 +2124,7 @@ static int ffs_fs_get_tree(struct fs_context *fc)
 
 	ret = ffs_acquire_dev(ffs->dev_name, ffs);
 	if (ret) {
+		pr_info("G0345D ffs mount fail name=%s ret=%d\n", ffs->dev_name, ret);
 		ffs_data_put(ffs);
 		return ret;
 	}
@@ -4305,6 +4306,7 @@ int ffs_name_dev(struct ffs_dev *dev, const char *name)
 
 	ffs_dev_unlock();
 
+	pr_info("G0345D ffs_name_dev name=%s ret=%d\n", name, ret);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(ffs_name_dev);
@@ -4360,6 +4362,7 @@ static int ffs_acquire_dev(const char *dev_name, struct ffs_data *ffs_data)
 	}
 
 	ffs_dev_unlock();
+	pr_info("G0345D ffs_acquire name=%s ret=%d\n", dev_name, ret);
 	return ret;
 }
 

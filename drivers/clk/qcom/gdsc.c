@@ -149,8 +149,12 @@ static int gdsc_toggle_logic(struct gdsc *sc, enum gdsc_status status,
 {
 	int ret;
 
+	pr_info("DBG gdsc: toggle %s status=%d wait=%d comm=%s enter\n",
+		sc->pd.name, status, wait, current->comm);
 	if (status == GDSC_ON && sc->rsupply) {
+		pr_info("DBG gdsc: regulator %s on\n", sc->pd.name);
 		ret = regulator_enable(sc->rsupply);
+		pr_info("DBG gdsc: regulator %s ret=%d\n", sc->pd.name, ret);
 		if (ret < 0)
 			return ret;
 	}
@@ -161,7 +165,9 @@ static int gdsc_toggle_logic(struct gdsc *sc, enum gdsc_status status,
 			goto err_disable_supply;
 	}
 
+	pr_info("DBG gdsc: update collapse %s status=%d\n", sc->pd.name, status);
 	ret = gdsc_update_collapse_bit(sc, status == GDSC_OFF);
+	pr_info("DBG gdsc: collapse %s ret=%d\n", sc->pd.name, ret);
 
 	/* If disabling votable gdscs, don't poll on status */
 	if ((sc->flags & VOTABLE) && status == GDSC_OFF && !wait) {
@@ -171,6 +177,7 @@ static int gdsc_toggle_logic(struct gdsc *sc, enum gdsc_status status,
 		 * unknown state
 		 */
 		udelay(TIMEOUT_US);
+		pr_info("DBG gdsc: votable %s off done\n", sc->pd.name);
 		return 0;
 	}
 
@@ -188,7 +195,9 @@ static int gdsc_toggle_logic(struct gdsc *sc, enum gdsc_status status,
 		udelay(1);
 	}
 
+	pr_info("DBG gdsc: poll %s status=%d\n", sc->pd.name, status);
 	ret = gdsc_poll_status(sc, status);
+	pr_info("DBG gdsc: poll %s ret=%d\n", sc->pd.name, ret);
 	WARN(ret, "%s status stuck at 'o%s'", sc->pd.name, status ? "ff" : "n");
 
 	if (!ret && status == GDSC_OFF) {

@@ -1107,6 +1107,14 @@ static void dwc3_core_setup_global_control(struct dwc3 *dwc)
 	if (DWC3_VER_IS_PRIOR(DWC3, 190A))
 		reg |= DWC3_GCTL_U2RSTECN;
 
+	/*
+	 * G0345D: downstream msm8996 quirk "snps,disable-clk-gating".
+	 * Work around a HW bug where internal RAM clock gating can get stuck
+	 * and hang endpoint context accesses (e.g. SETEPCONFIG).
+	 */
+	if (dwc->disable_clk_gating)
+		reg |= DWC3_GCTL_DSBLCLKGTNG;
+
 	dwc3_writel(dwc, DWC3_GCTL, reg);
 }
 
@@ -1832,6 +1840,8 @@ static void dwc3_get_properties(struct dwc3 *dwc)
 				"snps,dis_u3_susphy_quirk");
 	dwc->dis_u2_susphy_quirk = device_property_read_bool(dev,
 				"snps,dis_u2_susphy_quirk");
+	dwc->disable_clk_gating = device_property_read_bool(dev,
+				"snps,disable-clk-gating");
 	dwc->dis_enblslpm_quirk = device_property_read_bool(dev,
 				"snps,dis_enblslpm_quirk");
 	dwc->dis_u1_entry_quirk = device_property_read_bool(dev,

@@ -428,8 +428,17 @@ int dwc3_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd,
 	} while (--timeout);
 
 	if (timeout == 0) {
+		u32 later;
 		ret = -ETIMEDOUT;
 		cmd_status = -ETIMEDOUT;
+		dev_err(dwc->dev, "G0345D ep_cmd timeout ep=%d cmd=%08x depcmd=%08x par0=%08x par1=%08x par2=%08x\n",
+			epnum, cmd, reg,
+			dwc3_readl(dwc, DWC3_DEPCMDPAR0(epnum)),
+			dwc3_readl(dwc, DWC3_DEPCMDPAR1(epnum)),
+			dwc3_readl(dwc, DWC3_DEPCMDPAR2(epnum)));
+		mdelay(200);
+		later = dwc3_readl(dwc, DWC3_DEPCMD(epnum));
+		dev_err(dwc->dev, "G0345D ep_cmd after200ms=%08x\n", later);
 	}
 
 skip_status:
@@ -566,6 +575,10 @@ int dwc3_gadget_start_config(struct dwc3 *dwc, unsigned int resource_index)
 	cmd |= DWC3_DEPCMD_PARAM(resource_index);
 
 	ret = dwc3_send_gadget_ep_cmd(dwc->eps[0], cmd, &params);
+	if (of_machine_is_compatible("gree,g0345d"))
+		dev_info(dwc->dev, "G0345D DEPSTARTCFG rsc=%u ret=%d depcmd=%08x\n",
+			 resource_index, ret,
+			 dwc3_readl(dwc, DWC3_DEPCMD(0)));
 	if (ret)
 		return ret;
 
@@ -660,6 +673,8 @@ static int dwc3_gadget_set_ep_config(struct dwc3_ep *dep, unsigned int action)
 		params.param1 |= DWC3_DEPCFG_BINTERVAL_M1(bInterval_m1);
 	}
 
+	dev_info(dwc->dev, "G0345D set_ep_config %s action=%u p0=%08x p1=%08x p2=%08x\n",
+		 dep->name, action, params.param0, params.param1, params.param2);
 	return dwc3_send_gadget_ep_cmd(dep, DWC3_DEPCMD_SETEPCONFIG, &params);
 }
 
@@ -972,17 +987,25 @@ static int __dwc3_gadget_ep_enable(struct dwc3_ep *dep, unsigned int action)
 
 	if (!(dep->flags & DWC3_EP_ENABLED)) {
 		ret = dwc3_gadget_resize_tx_fifos(dep);
-		if (ret)
+		if (ret) {
+			dev_err(dwc->dev, "G0345D ep_enable resize %s ret=%d\n", dep->name, ret);
 			return ret;
+		}
 	}
 
 	ret = dwc3_gadget_set_ep_config(dep, action);
-	if (ret)
+	if (ret) {
+		dev_err(dwc->dev, "G0345D ep_enable cfg %s action=%u ret=%d depcmd=%08x\n",
+			dep->name, action, ret, dwc3_readl(dwc, DWC3_DEPCMD(dep->number)));
 		return ret;
+	}
 
 	ret = dwc3_gadget_set_xfer_resource(dep);
-	if (ret)
+	if (ret) {
+		dev_err(dwc->dev, "G0345D ep_enable xfer %s ret=%d depcmd=%08x\n",
+			dep->name, ret, dwc3_readl(dwc, DWC3_DEPCMD(dep->number)));
 		return ret;
+	}
 
 	if (!(dep->flags & DWC3_EP_ENABLED)) {
 		struct dwc3_trb	*trb_st_hw;
@@ -2837,12 +2860,23 @@ static int dwc3_gadget_soft_connect(struct dwc3 *dwc)
 	 * 4.1.9, it specifies that for a reconnect after a
 	 * device-initiated disconnect requires a core soft reset
 	 * (DCTL.CSftRst) before enabling the run/stop bit.
+	 * G0345D: core soft reset resets the HS PHY and kills QUSB2 PLL lock;
+	 * this core is DWC3 2.70a, so only do it for DWC_usb31 1.90a+/DWC32.
 	 */
-	ret = dwc3_core_soft_reset(dwc);
-	if (ret)
-		return ret;
+	if (DWC3_VER_IS_WITHIN(DWC31, 190A, ANY) || DWC3_IP_IS(DWC32)) {
+		ret = dwc3_core_soft_reset(dwc);
+		if (ret)
+			return ret;
+	}
+
+	/* Do not pulse QSCRATCH UTMI clock again here; PHY is already running. */
+	dev_info(dwc->dev, "G0345D post-reset gctl=%08x pipe=%08x hsphy=%08x\n",
+		 dwc3_readl(dwc, DWC3_GCTL), dwc3_readl(dwc, DWC3_GUSB3PIPECTL(0)),
+		 dwc3_readl(dwc, DWC3_GUSB2PHYCFG(0)));
 
 	dwc3_event_buffers_setup(dwc);
+	/* G0345D: program DCFG.DEVSPD before endpoint config; bootloader may leave SS */
+	__dwc3_gadget_set_speed(dwc);
 	__dwc3_gadget_start(dwc);
 	return dwc3_gadget_run_stop(dwc, true);
 }
@@ -3029,9 +3063,44 @@ static int __dwc3_gadget_start(struct dwc3 *dwc)
 	/* Start with SuperSpeed Default */
 	dwc3_gadget_ep0_desc.wMaxPacketSize = cpu_to_le16(512);
 
+	/* Downstream msm8996 programs AXI pipelined transfer limit. */
+	if (dwc->revision >= DWC3_REVISION_270A) {
+		reg = dwc3_readl(dwc, DWC3_GSBUSCFG1);
+		reg &= ~DWC3_GSBUSCFG1_PIPETRANSLIMIT_MASK;
+		reg |= DWC3_GSBUSCFG1_PIPETRANSLIMIT(0xe);
+		dwc3_writel(dwc, DWC3_GSBUSCFG1, reg);
+	}
+
+	dev_info(dwc->dev, "G0345D gadget_start rev=%08x dcfg=%08x dctl=%08x dsts=%08x ghw8=%08x\n",
+		 dwc3_readl(dwc, DWC3_GSNPSID), dwc3_readl(dwc, DWC3_DCFG),
+		 dwc3_readl(dwc, DWC3_DCTL), dwc3_readl(dwc, DWC3_DSTS),
+		 dwc->hwparams.hwparams8);
+	dev_info(dwc->dev, "G0345D regs gctl=%08x pipe=%08x hsphy=%08x guctl=%08x bus0=%08x bus1=%08x fladj=%08x\n",
+		 dwc3_readl(dwc, DWC3_GCTL), dwc3_readl(dwc, DWC3_GUSB3PIPECTL(0)),
+		 dwc3_readl(dwc, DWC3_GUSB2PHYCFG(0)), dwc3_readl(dwc, DWC3_GUCTL),
+		 dwc3_readl(dwc, DWC3_GSBUSCFG0), dwc3_readl(dwc, DWC3_GSBUSCFG1),
+		 dwc3_readl(dwc, DWC3_GFLADJ));
+	{
+		void __iomem *gcc = devm_ioremap(dwc->dev, 0x300000, 0x90000);
+		void __iomem *qsc = devm_ioremap(dwc->dev, 0x6af8800, 0x1000);
+		if (gcc)
+			dev_info(dwc->dev, "G0345D gcc gates master=%08x utmi=%08x sleep=%08x noc=%08x aggre2=%08x ahb2=%08x gdscr=%08x\n",
+				 readl(gcc + 0x0f008), readl(gcc + 0x0f010),
+				 readl(gcc + 0x0f00c), readl(gcc + 0x0f03c),
+				 readl(gcc + 0x83018), readl(gcc + 0x6a004),
+				 readl(gcc + 0x0f004));
+		if (qsc)
+			dev_info(dwc->dev, "G0345D qscratch gcfg=%08x hs=%08x ss=%08x cg=%08x\n",
+				 readl(qsc + 0x08), readl(qsc + 0x10),
+				 readl(qsc + 0x30), readl(qsc + 0x28));
+	}
+
 	ret = dwc3_gadget_start_config(dwc, 0);
+	dev_info(dwc->dev, "G0345D start_config ret=%d depcmd=%08x dctl=%08x dsts=%08x\n",
+		 ret, dwc3_readl(dwc, DWC3_DEPCMD(0)),
+		 dwc3_readl(dwc, DWC3_DCTL), dwc3_readl(dwc, DWC3_DSTS));
 	if (ret) {
-		dev_err(dwc->dev, "failed to config endpoints\n");
+		dev_err(dwc->dev, "failed to config endpoints ret=%d depcmd=%08x\n", ret, dwc3_readl(dwc, DWC3_DEPCMD(0)));
 		return ret;
 	}
 
@@ -3044,8 +3113,26 @@ static int __dwc3_gadget_start(struct dwc3 *dwc)
 			       DWC3_EP_RESOURCE_ALLOCATED);
 	}
 
+	/*
+	 * G0345D: match downstream 4.4 order: allocate transfer resources for
+	 * every endpoint right after DEPSTARTCFG, before any SETEPCONFIG.
+	 */
+	for (epnum = 0; epnum < dwc->num_eps; epnum++) {
+		dep = dwc->eps[epnum];
+		if (!dep)
+			continue;
+		dep->flags = 0;
+		if (epnum >= 2)
+			continue;
+		ret = dwc3_gadget_set_xfer_resource(dep);
+		dev_info(dwc->dev, "G0345D xfer_resource %s ret=%d depcmd=%08x\n",
+			 dep->name, ret,
+			 dwc3_readl(dwc, DWC3_DEPCMD(dep->number)));
+		if (ret)
+			goto err0;
+	}
+
 	dep = dwc->eps[0];
-	dep->flags = 0;
 	ret = __dwc3_gadget_ep_enable(dep, DWC3_DEPCFG_ACTION_INIT);
 	if (ret) {
 		dev_err(dwc->dev, "failed to enable %s\n", dep->name);
@@ -3053,7 +3140,6 @@ static int __dwc3_gadget_start(struct dwc3 *dwc)
 	}
 
 	dep = dwc->eps[1];
-	dep->flags = 0;
 	ret = __dwc3_gadget_ep_enable(dep, DWC3_DEPCFG_ACTION_INIT);
 	if (ret) {
 		dev_err(dwc->dev, "failed to enable %s\n", dep->name);

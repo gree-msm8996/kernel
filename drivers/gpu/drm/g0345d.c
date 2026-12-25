@@ -522,6 +522,7 @@ static const struct attribute_group scan_group={.attrs=scan_attrs};
 static int probe(struct platform_device *pdev)
 {
  static const char * const names[]={"mdp0-mem","mdp1-mem"};
+ pr_info("DBG g0345d: probe start\n");
  int i;
  static const u32 formats[]={DRM_FORMAT_XRGB8888};
  struct device *dev=&pdev->dev;
@@ -535,6 +536,7 @@ static int probe(struct platform_device *pdev)
     cma_get_base(area)!=0xfb800000ULL)
   return dev_err_probe(dev,-ERANGE,"unexpected display CMA range\n");
  pr_info("L100 verified display CMA 72 MiB at 0xfb800000\n");
+ pr_info("DBG g0345d: after cma\n");
  ret=dma_set_mask_and_coherent(dev,DMA_BIT_MASK(32));
  if(ret)return ret;
  h=devm_drm_dev_alloc(dev,&drv,struct hand,drm);
@@ -548,11 +550,13 @@ static int probe(struct platform_device *pdev)
  /* The platform bus attaches and powers up the DT domain before probe.
   * Hold it for this diagnostic boot. Do not access any display registers.
   */
- if(!dev->pm_domain)return -ENODEV;
+ if(!dev->pm_domain){pr_info("DBG g0345d: no pm_domain\n"); return -ENODEV;}
+ pr_info("DBG g0345d: pm_domain ok\n");
  ret=devm_pm_runtime_get_noresume(dev);
- if(ret)return ret;
+ if(ret){pr_info("DBG g0345d: pm_get ret=%d\n",ret); return ret;}
  ret=devm_pm_runtime_set_active_enabled(dev);
- if(ret)return ret;
+ if(ret){pr_info("DBG g0345d: pm_active ret=%d\n",ret); return ret;}
+ pr_info("DBG g0345d: pm_runtime ok\n");
  for(i=0;i<ARRAY_SIZE(names);i++){
   struct icc_path *path=devm_of_icc_get(dev,names[i]);
   if(IS_ERR_OR_NULL(path))return dev_err_probe(dev,path?PTR_ERR(path):-ENODEV,"missing %s\n",names[i]);

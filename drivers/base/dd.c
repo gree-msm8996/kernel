@@ -122,7 +122,9 @@ static void deferred_probe_work_func(struct work_struct *work)
 		device_pm_move_to_tail(dev);
 
 		dev_dbg(dev, "Retrying from deferred list\n");
+		pr_info("DBG dp: next %s\n", dev_name(dev));
 		bus_probe_device_deferred(dev);
+		pr_info("DBG dp: ret %s\n", dev_name(dev));
 		mutex_lock(&deferred_probe_mutex);
 
 		put_device(dev);

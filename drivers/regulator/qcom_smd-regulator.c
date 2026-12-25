@@ -23,6 +23,7 @@ struct qcom_rpm_reg {
 	int is_enabled;
 	int uV;
 	u32 load;
+	bool use_corner;
 
 	unsigned int enabled_updated:1;
 	unsigned int uv_updated:1;
@@ -38,6 +39,7 @@ struct rpm_regulator_req {
 #define RPM_KEY_SWEN	0x6e657773 /* "swen" */
 #define RPM_KEY_UV	0x00007675 /* "uv" */
 #define RPM_KEY_MA	0x0000616d /* "ma" */
+#define RPM_KEY_CORN	0x6e726f63 /* "corn" */
 
 static int rpm_reg_write_active(struct qcom_rpm_reg *vreg)
 {
@@ -53,7 +55,8 @@ static int rpm_reg_write_active(struct qcom_rpm_reg *vreg)
 	}
 
 	if (vreg->uv_updated && vreg->is_enabled) {
-		req[reqlen].key = cpu_to_le32(RPM_KEY_UV);
+		req[reqlen].key = cpu_to_le32(vreg->use_corner ?
+					      RPM_KEY_CORN : RPM_KEY_UV);
 		req[reqlen].nbytes = cpu_to_le32(sizeof(u32));
 		req[reqlen].value = cpu_to_le32(vreg->uV);
 		reqlen++;
@@ -74,8 +77,8 @@ static int rpm_reg_write_active(struct qcom_rpm_reg *vreg)
 				 req, sizeof(req[0]) * reqlen);
 	/* Log exactly the fields sent to RPM on this board, including failures. */
 	if (((vreg->type == QCOM_SMD_RPM_LDOA &&
-	      (vreg->id == 12 || vreg->id == 20 || vreg->id == 25 || vreg->id == 28)) ||
-	     (vreg->type == QCOM_SMD_RPM_SMPA && vreg->id == 4)) &&
+	      (vreg->id == 12 || vreg->id == 20 || vreg->id == 24 || vreg->id == 25 || vreg->id == 28)) ||
+	     (vreg->type == QCOM_SMD_RPM_SMPA && (vreg->id == 2 || vreg->id == 4))) &&
 	    of_machine_is_compatible("gree,g0345d")) {
 		int i;
 
@@ -83,7 +86,9 @@ static int rpm_reg_write_active(struct qcom_rpm_reg *vreg)
 			u32 key = le32_to_cpu(req[i].key);
 
 			dev_info(vreg->dev, "RO9 rpm %s %s=%u rc=%d\n", vreg->desc.name,
-				 key == RPM_KEY_SWEN ? "enable" : key == RPM_KEY_UV ? "uV" : "mA",
+				 key == RPM_KEY_SWEN ? "enable" :
+				 key == RPM_KEY_UV ? "uV" :
+				 key == RPM_KEY_CORN ? "corn" : "mA",
 				 le32_to_cpu(req[i].value), ret);
 		}
 	}
@@ -1480,6 +1485,7 @@ static int rpm_regulator_init_vreg(struct qcom_rpm_reg *vreg, struct device *dev
 	vreg->dev	= dev;
 	vreg->type	= rpm_data->type;
 	vreg->id	= rpm_data->id;
+	vreg->use_corner = of_property_read_bool(node, "qcom,use-voltage-corner");
 
 	memcpy(&vreg->desc, rpm_data->desc, sizeof(vreg->desc));
 	vreg->desc.name = rpm_data->name;
@@ -1487,6 +1493,15 @@ static int rpm_regulator_init_vreg(struct qcom_rpm_reg *vreg, struct device *dev
 	vreg->desc.owner = THIS_MODULE;
 	vreg->desc.type = REGULATOR_VOLTAGE;
 	vreg->desc.of_match = rpm_data->name;
+	if (vreg->use_corner) {
+		static const struct linear_range corner_range =
+			REGULATOR_LINEAR_RANGE(0, 0, 7, 1);
+
+		vreg->desc.linear_ranges = &corner_range;
+		vreg->desc.n_linear_ranges = 1;
+		vreg->desc.n_voltages = 8;
+		vreg->desc.linear_min_sel = 0;
+	}
 
 	config.dev		= dev;
 	config.of_node		= node;

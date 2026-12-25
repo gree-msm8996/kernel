@@ -1548,6 +1548,7 @@ static int i2c_register_adapter(struct i2c_adapter *adap)
 {
 	int res;
 
+	pr_info("DBG i2c: reg %s begin\n", adap->name);
 	/* Can't register until after driver model init */
 	if (WARN_ON(!is_registered))
 		return -EAGAIN;
@@ -1613,20 +1614,26 @@ static int i2c_register_adapter(struct i2c_adapter *adap)
 	idr_replace(&i2c_adapter_idr, adap, adap->nr);
 	mutex_unlock(&core_lock);
 
+	pr_info("DBG i2c: dev_add %s begin\n", adap->name);
 	res = device_add(&adap->dev);
+	pr_info("DBG i2c: dev_add %s ret=%d\n", adap->name, res);
 	if (res) {
 		pr_err("adapter '%s': can't register device (%d)\n", adap->name, res);
 		goto err_replace_id;
 	}
 
+	pr_info("DBG i2c: smbus_alert %s begin\n", adap->name);
 	res = i2c_setup_smbus_alert(adap);
+	pr_info("DBG i2c: smbus_alert %s ret=%d\n", adap->name, res);
 	if (res)
 		goto err_deregister_clients;
 
 	dev_dbg(&adap->dev, "adapter [%s] registered\n", adap->name);
 
 	/* create pre-declared device nodes */
+	pr_info("DBG i2c: of_register %s begin\n", adap->name);
 	of_i2c_register_devices(adap);
+	pr_info("DBG i2c: of_register %s done\n", adap->name);
 	i2c_acpi_install_space_handler(adap);
 	i2c_acpi_register_devices(adap);
 
@@ -1634,9 +1641,11 @@ static int i2c_register_adapter(struct i2c_adapter *adap)
 		i2c_scan_static_board_info(adap);
 
 	/* Notify drivers */
+	pr_info("DBG i2c: notify %s begin\n", adap->name);
 	mutex_lock(&core_lock);
 	bus_for_each_drv(&i2c_bus_type, NULL, adap, __process_new_adapter);
 	mutex_unlock(&core_lock);
+	pr_info("DBG i2c: reg %s done\n", adap->name);
 
 	return 0;
 

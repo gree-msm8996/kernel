@@ -74,7 +74,9 @@ static struct i2c_client *of_i2c_register_device(struct i2c_adapter *adap,
 	if (ret)
 		return ERR_PTR(ret);
 
+	pr_info("DBG of_i2c: new_client %s %pOF begin\n", adap->name, node);
 	client = i2c_new_client_device(adap, &info);
+	pr_info("DBG of_i2c: new_client %s %pOF ret=%ld\n", adap->name, node, PTR_ERR_OR_ZERO(client));
 	if (IS_ERR(client))
 		dev_err(&adap->dev, "of_i2c: Failure registering %pOF\n", node);
 

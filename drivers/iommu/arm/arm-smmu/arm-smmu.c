@@ -2130,6 +2130,7 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 	smmu->dev = dev;
+	dev_info(dev, "DBG smmu: probe enter\n");
 
 	if (dev->of_node)
 		err = arm_smmu_device_dt_probe(smmu, &global_irqs, &pmu_irqs);
@@ -2137,6 +2138,7 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 		err = arm_smmu_device_acpi_probe(smmu, &global_irqs, &pmu_irqs);
 	if (err)
 		return err;
+	dev_info(dev, "DBG smmu: dt_probe done\n");
 
 	smmu->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(smmu->base))
@@ -2148,10 +2150,12 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 	 * stash that temporarily until we know PAGESIZE to validate it with.
 	 */
 	smmu->numpage = resource_size(res);
+	dev_info(dev, "DBG smmu: ioremap done\n");
 
 	smmu = arm_smmu_impl_init(smmu);
 	if (IS_ERR(smmu))
 		return PTR_ERR(smmu);
+	dev_info(dev, "DBG smmu: impl_init done\n");
 
 	num_irqs = platform_irq_count(pdev);
 
@@ -2174,6 +2178,7 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 			return irq;
 		smmu->irqs[i] = irq;
 	}
+	dev_info(dev, "DBG smmu: irqs done\n");
 
 	err = devm_clk_bulk_get_all(dev, &smmu->clks);
 	if (err < 0) {
@@ -2181,8 +2186,11 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 		return err;
 	}
 	smmu->num_clks = err;
+	dev_info(dev, "DBG smmu: clks get n=%d\n", smmu->num_clks);
 
+	dev_info(dev, "DBG smmu: clk enable begin\n");
 	err = clk_bulk_prepare_enable(smmu->num_clks, smmu->clks);
+	dev_info(dev, "DBG smmu: clk enable ret=%d\n", err);
 	if (err)
 		return err;
 
@@ -2223,9 +2231,12 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 
 	/* Check for RMRs and install bypass SMRs if any */
 	arm_smmu_rmr_install_bypass_smr(smmu);
+	dev_info(dev, "DBG smmu: after rmr\n");
 
 	arm_smmu_device_reset(smmu);
+	dev_info(dev, "DBG smmu: after reset\n");
 	arm_smmu_test_smr_masks(smmu);
+	dev_info(dev, "DBG smmu: after masks\n");
 
 	err = iommu_device_sysfs_add(&smmu->iommu, smmu->dev, NULL,
 				     "smmu.%pa", &smmu->ioaddr);
@@ -2251,6 +2262,7 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 		arm_smmu_rpm_use_autosuspend(smmu);
 	}
 
+	dev_info(dev, "DBG smmu: probe done\n");
 	return 0;
 }
 

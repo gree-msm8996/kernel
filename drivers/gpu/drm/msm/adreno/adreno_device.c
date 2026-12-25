@@ -271,11 +271,18 @@ static const struct component_ops a3xx_ops = {
 
 static int adreno_probe(struct platform_device *pdev)
 {
+	int ret;
+	pr_info("DBG adreno: probe start %s\n", dev_name(&pdev->dev));
 	if (of_device_is_compatible(pdev->dev.of_node, "amd,imageon") ||
-	    msm_gpu_no_components())
-		return msm_gpu_probe(pdev, &a3xx_ops);
+	    msm_gpu_no_components()) {
+		ret = msm_gpu_probe(pdev, &a3xx_ops);
+		pr_info("DBG adreno: msm_gpu_probe ret=%d\n", ret);
+		return ret;
+	}
 
-	return component_add(&pdev->dev, &a3xx_ops);
+	ret = component_add(&pdev->dev, &a3xx_ops);
+	pr_info("DBG adreno: component_add ret=%d\n", ret);
+	return ret;
 }
 
 static void adreno_remove(struct platform_device *pdev)

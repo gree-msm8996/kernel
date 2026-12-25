@@ -97,6 +97,8 @@
 /* Global Registers */
 #define DWC3_GSBUSCFG0		0xc100
 #define DWC3_GSBUSCFG1		0xc104
+#define DWC3_GSBUSCFG1_PIPETRANSLIMIT_MASK	(0x0f << 8)
+#define DWC3_GSBUSCFG1_PIPETRANSLIMIT(n)	((n) << 8)
 #define DWC3_GTXTHRCFG		0xc108
 #define DWC3_GRXTHRCFG		0xc10c
 #define DWC3_GCTL		0xc110
@@ -1415,6 +1417,7 @@ struct dwc3 {
 	unsigned		rx_detect_poll_quirk:1;
 	unsigned		dis_u3_susphy_quirk:1;
 	unsigned		dis_u2_susphy_quirk:1;
+	unsigned		disable_clk_gating:1;
 	unsigned		dis_enblslpm_quirk:1;
 	unsigned		dis_u1_entry_quirk:1;
 	unsigned		dis_u2_entry_quirk:1;
@@ -1662,6 +1665,7 @@ void dwc3_event_buffers_cleanup(struct dwc3 *dwc);
 
 int dwc3_core_soft_reset(struct dwc3 *dwc);
 void dwc3_enable_susphy(struct dwc3 *dwc, bool enable);
+void dwc3_qcom_reinit_qscratch(struct device *dev);
 
 static inline void dwc3_pre_set_role(struct dwc3 *dwc, enum usb_role role)
 {

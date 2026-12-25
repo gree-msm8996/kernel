@@ -46,6 +46,7 @@
 /* QUSB2PHY_PWR_CTRL1 register bits */
 #define PWR_CTRL1_VREF_SUPPLY_TRIM	BIT(5)
 #define PWR_CTRL1_CLAMP_N_EN		BIT(1)
+#define PWR_CTRL1_POWR_DOWN		BIT(0)
 
 #define QUSB2PHY_REFCLK_ENABLE		BIT(0)
 
@@ -207,6 +208,41 @@ static const struct qusb2_phy_init_tbl msm8996_init_tbl[] = {
 	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_PWR_CTRL, 0x00),
 };
 
+/*
+ * G0345D uses the major-rev-2 QUSB2 PHY register layout on the MSM8996
+ * PHY base: PWR_CTRL1 (0x210) controls power-down and PLL readiness is
+ * reported in PLL_COMMON_STATUS_ONE (0x1a0) bit 0.
+ */
+static const unsigned int msm8996_g0345d_regs_layout[] = {
+	[QUSB2PHY_PLL_STATUS]		= 0x1a0,
+	[QUSB2PHY_PORT_TUNE1]		= 0x80,
+	[QUSB2PHY_PORT_TUNE2]		= 0x84,
+	[QUSB2PHY_PORT_TUNE3]		= 0x88,
+	[QUSB2PHY_PORT_TUNE4]		= 0x8c,
+	[QUSB2PHY_PORT_TUNE5]		= 0x90,
+	[QUSB2PHY_PORT_TEST1]		= 0xb8,
+	[QUSB2PHY_PORT_TEST2]		= 0x9c,
+	[QUSB2PHY_PORT_POWERDOWN]	= 0x210,
+	[QUSB2PHY_INTR_CTRL]		= 0xbc,
+};
+
+/* Stock G0345D qcom,qusb-phy-init-seq: TUNE2=0x83, TUNE4=0xc7. */
+static const struct qusb2_phy_init_tbl msm8996_g0345d_init_tbl[] = {
+	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TUNE1, 0xf8),
+	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TUNE2, 0x83),
+	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TUNE3, 0x83),
+	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TUNE4, 0xc7),
+
+	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_TUNE, 0x30),
+	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_USER_CTL1, 0x79),
+	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_USER_CTL2, 0x21),
+
+	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TEST2, 0x14),
+
+	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_AUTOPGM_CTL1, 0x9f),
+	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_PWR_CTRL, 0x00),
+};
+
 static const unsigned int msm8998_regs_layout[] = {
 	[QUSB2PHY_PLL_CORE_INPUT_OVERRIDE] = 0xa8,
 	[QUSB2PHY_PLL_STATUS]              = 0x1a0,
@@ -312,6 +348,23 @@ struct qusb2_phy_cfg {
 static const struct qusb2_phy_cfg msm8996_phy_cfg = {
 	.tbl		= msm8996_init_tbl,
 	.tbl_num	= ARRAY_SIZE(msm8996_init_tbl),
+	.regs		= msm8996_regs_layout,
+
+	.has_pll_test	= true,
+	.se_clk_scheme_default = true,
+	.disable_ctrl	= (CLAMP_N_EN | FREEZIO_N | POWER_DOWN),
+	.mask_core_ready = PLL_LOCKED,
+	.autoresume_en	 = BIT(3),
+};
+
+static const struct qusb2_phy_cfg msm8996_g0345d_phy_cfg = {
+	/*
+	 * G0345D QUSB2 PHY uses the legacy (rev1) register layout: POWER_DOWN
+	 * at 0xb4 and PLL_LOCKED in PLL_STATUS(0x38) bit5. 0x210/0x1a0 are not
+	 * decoded on this PHY (writes are dropped and reads return 0).
+	 */
+	.tbl		= msm8996_g0345d_init_tbl,
+	.tbl_num	= ARRAY_SIZE(msm8996_g0345d_init_tbl),
 	.regs		= msm8996_regs_layout,
 
 	.has_pll_test	= true,
@@ -774,6 +827,7 @@ static int qusb2_phy_init(struct phy *phy)
 	const struct qusb2_phy_cfg *cfg = qphy->cfg;
 	unsigned int val = 0;
 	unsigned int clk_scheme;
+	void __iomem *tcsr = NULL;
 	int ret;
 
 	dev_vdbg(&phy->dev, "%s(): Initializing QUSB2 phy\n", __func__);
@@ -782,6 +836,27 @@ static int qusb2_phy_init(struct phy *phy)
 		guard(mutex)(&g0345d_lock);
 		strscpy(g0345d_init, "started", sizeof(g0345d_init));
 	}
+	/* G0345D: mirror stock qusb_phy_enable_power(). */
+	if (of_machine_is_compatible("gree,g0345d")) {
+		ret = regulator_set_voltage(qphy->vregs[0].consumer, 4, 7);
+		if (ret) {
+			dev_err(&phy->dev, "G0345D failed to set vdd corner, %d\n", ret);
+			return ret;
+		}
+		ret = regulator_set_voltage(qphy->vregs[1].consumer, 1800000, 1800000);
+		if (ret) {
+			dev_err(&phy->dev, "G0345D failed to set vdda18, %d\n", ret);
+			return ret;
+		}
+		regulator_set_load(qphy->vregs[1].consumer, 30000);
+		ret = regulator_set_voltage(qphy->vregs[2].consumer, 3075000, 3075000);
+		if (ret) {
+			dev_err(&phy->dev, "G0345D failed to set vdda33, %d\n", ret);
+			return ret;
+		}
+		regulator_set_load(qphy->vregs[2].consumer, 30000);
+	}
+
 	/* turn on regulator supplies */
 	ret = regulator_bulk_enable(ARRAY_SIZE(qphy->vregs), qphy->vregs);
 	if (ret)
@@ -798,6 +873,18 @@ static int qusb2_phy_init(struct phy *phy)
 	if (ret) {
 		dev_err(&phy->dev, "failed to enable cfg ahb clock, %d\n", ret);
 		goto disable_iface_clk;
+	}
+
+	/* G0345D: refclk and TCSR must be prepared before releasing reset. */
+	if (of_machine_is_compatible("gree,g0345d")) {
+		tcsr = devm_ioremap(&phy->dev, 0x388018, 4);
+		if (tcsr) {
+			u32 t = readl(tcsr);
+			writel(t & ~BIT(0), tcsr);
+			wmb();
+			dev_info(&phy->dev, "G0345D TCSR pre-reset %08x->%08x\n",
+				 t, readl(tcsr));
+		}
 	}
 
 	/* Perform phy reset */
@@ -882,6 +969,14 @@ static int qusb2_phy_init(struct phy *phy)
 		}
 	}
 
+	if (of_machine_is_compatible("gree,g0345d") && tcsr && !qphy->has_se_clk_scheme) {
+		u32 t = readl(tcsr);
+		writel(t | BIT(0), tcsr);
+		wmb();
+		dev_info(&phy->dev, "G0345D TCSR refclk %08x->%08x\n",
+			 t, readl(tcsr));
+	}
+
 	if (cfg->has_pll_test) {
 		if (!qphy->has_se_clk_scheme)
 			val &= ~CLK_REF_SEL;
@@ -894,16 +989,31 @@ static int qusb2_phy_init(struct phy *phy)
 		readl(qphy->base + QUSB2PHY_PLL_TEST);
 	}
 
-	/* Required to get phy pll lock successfully */
-	usleep_range(100, 110);
+	/* Stock G0345D waits 50ms after selecting the PLL reference clock. */
+	if (of_machine_is_compatible("gree,g0345d"))
+		usleep_range(50000, 51000);
+	else
+		usleep_range(100, 110);
 
 	val = readb(qphy->base + cfg->regs[QUSB2PHY_PLL_STATUS]);
 	if (of_machine_is_compatible("gree,g0345d")) {
+		u8 pwr210 = readb(qphy->base + 0x210);
+		u8 pwrb4 = readb(qphy->base + 0xb4);
+		u8 st38 = readb(qphy->base + 0x38);
+		u8 st1a0 = readb(qphy->base + 0x1a0);
+		u8 t1 = readb(qphy->base + 0x80);
+		u8 t2 = readb(qphy->base + 0x84);
+		u8 t4 = readb(qphy->base + 0x8c);
+
 		guard(mutex)(&g0345d_lock);
 		scnprintf(g0345d_init, sizeof(g0345d_init),
-			  "PLL=%u LOCK=%d SE=%d RX1=%d", val,
-			  !!(val & cfg->mask_core_ready), qphy->has_se_clk_scheme,
-			  __clk_is_enabled(qphy->ref_clk));
+			  "PLL=%u LOCK=%d SE=%d RX1=%d VDD=%d VUV=%d p210=%02x pb4=%02x s38=%02x s1a0=%02x t1=%02x t2=%02x t4=%02x",
+			  val, !!(val & cfg->mask_core_ready),
+			  qphy->has_se_clk_scheme,
+			  __clk_is_enabled(qphy->ref_clk),
+			  regulator_is_enabled(qphy->vregs[0].consumer),
+			  regulator_get_voltage(qphy->vregs[0].consumer),
+			  pwr210, pwrb4, st38, st1a0, t1, t2, t4);
 		dev_info(&phy->dev, "L028 INIT %s\n", g0345d_init);
 	}
 	if (!(val & cfg->mask_core_ready)) {
@@ -981,6 +1091,9 @@ static const struct of_device_id qusb2_phy_of_match_table[] = {
 		.compatible	= "qcom,msm8996-qusb2-phy",
 		.data		= &msm8996_phy_cfg,
 	}, {
+		.compatible	= "gree,g0345d-qusb2-phy",
+		.data		= &msm8996_g0345d_phy_cfg,
+	}, {
 		.compatible	= "qcom,msm8998-qusb2-phy",
 		.data		= &msm8998_phy_cfg,
 	}, {
@@ -1045,7 +1158,8 @@ static void g0345d_snapshot(struct device *dev, struct qusb2_phy *qphy)
 	}
 	scnprintf(g0345d_boot, sizeof(g0345d_boot),
 		  "AHB=%d RX1=%d POWER=%d TEST=%d PLL=%d LOCK=%d TRIM=%d",
-		  ahb, rx1, power, test, pll, pll < 0 ? -1 : !!(pll & PLL_LOCKED),
+		  ahb, rx1, power, test, pll,
+		  pll < 0 ? -1 : !!(pll & qphy->cfg->mask_core_ready),
 		  !!qphy->cell);
 	dev_info(dev, "L028 %s\n", g0345d_boot);
 	if (device_create_file(dev, &dev_attr_g0345d_init))
