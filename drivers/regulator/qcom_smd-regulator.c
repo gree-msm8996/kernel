@@ -72,6 +72,21 @@ static int rpm_reg_write_active(struct qcom_rpm_reg *vreg)
 	ret = qcom_rpm_smd_write(smd_vreg_rpm, QCOM_SMD_RPM_ACTIVE_STATE,
 				 vreg->type, vreg->id,
 				 req, sizeof(req[0]) * reqlen);
+	/* Log exactly the fields sent to RPM on this board, including failures. */
+	if (((vreg->type == QCOM_SMD_RPM_LDOA &&
+	      (vreg->id == 12 || vreg->id == 20 || vreg->id == 25 || vreg->id == 28)) ||
+	     (vreg->type == QCOM_SMD_RPM_SMPA && vreg->id == 4)) &&
+	    of_machine_is_compatible("gree,g0345d")) {
+		int i;
+
+		for (i = 0; i < reqlen; i++) {
+			u32 key = le32_to_cpu(req[i].key);
+
+			dev_info(vreg->dev, "RO9 rpm %s %s=%u rc=%d\n", vreg->desc.name,
+				 key == RPM_KEY_SWEN ? "enable" : key == RPM_KEY_UV ? "uV" : "mA",
+				 le32_to_cpu(req[i].value), ret);
+		}
+	}
 	if (!ret) {
 		vreg->enabled_updated = 0;
 		vreg->uv_updated = 0;

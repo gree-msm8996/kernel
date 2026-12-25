@@ -4,6 +4,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/io.h>
@@ -757,6 +758,16 @@ disable_iface_clk:
 	return ret;
 }
 
+static char g0345d_init[96] = "not-called";
+static DEFINE_MUTEX(g0345d_lock);
+static ssize_t g0345d_init_show(struct device *dev,
+                               struct device_attribute *attr, char *buf)
+{
+	guard(mutex)(&g0345d_lock);
+	return sysfs_emit(buf, "%s\n", g0345d_init);
+}
+static DEVICE_ATTR_RO(g0345d_init);
+
 static int qusb2_phy_init(struct phy *phy)
 {
 	struct qusb2_phy *qphy = phy_get_drvdata(phy);
@@ -767,6 +778,10 @@ static int qusb2_phy_init(struct phy *phy)
 
 	dev_vdbg(&phy->dev, "%s(): Initializing QUSB2 phy\n", __func__);
 
+	if (of_machine_is_compatible("gree,g0345d")) {
+		guard(mutex)(&g0345d_lock);
+		strscpy(g0345d_init, "started", sizeof(g0345d_init));
+	}
 	/* turn on regulator supplies */
 	ret = regulator_bulk_enable(ARRAY_SIZE(qphy->vregs), qphy->vregs);
 	if (ret)
@@ -883,6 +898,14 @@ static int qusb2_phy_init(struct phy *phy)
 	usleep_range(100, 110);
 
 	val = readb(qphy->base + cfg->regs[QUSB2PHY_PLL_STATUS]);
+	if (of_machine_is_compatible("gree,g0345d")) {
+		guard(mutex)(&g0345d_lock);
+		scnprintf(g0345d_init, sizeof(g0345d_init),
+			  "PLL=%u LOCK=%d SE=%d RX1=%d", val,
+			  !!(val & cfg->mask_core_ready), qphy->has_se_clk_scheme,
+			  __clk_is_enabled(qphy->ref_clk));
+		dev_info(&phy->dev, "L028 INIT %s\n", g0345d_init);
+	}
 	if (!(val & cfg->mask_core_ready)) {
 		dev_err(&phy->dev,
 			"QUSB2PHY pll lock failed: status reg = %x\n", val);
@@ -997,6 +1020,39 @@ static const struct dev_pm_ops qusb2_phy_pm_ops = {
 	SET_RUNTIME_PM_OPS(qusb2_phy_runtime_suspend,
 			   qusb2_phy_runtime_resume, NULL)
 };
+
+/* G0345D L023: snapshot once, before any consumer starts this PHY. */
+static char g0345d_boot[100] = "not-probed";
+static ssize_t g0345d_boot_show(struct device *dev,
+                              struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%s\n", g0345d_boot);
+}
+static DEVICE_ATTR_RO(g0345d_boot);
+
+static void g0345d_snapshot(struct device *dev, struct qusb2_phy *qphy)
+{
+	int ahb = __clk_is_enabled(qphy->cfg_ahb_clk);
+	int rx1 = __clk_is_enabled(qphy->ref_clk);
+	int pll = -1, test = -1, power = -1;
+
+	if (ahb) {
+		power = readb(qphy->base + qphy->cfg->regs[QUSB2PHY_PORT_POWERDOWN]);
+		if (!(power & POWER_DOWN)) {
+			test = readb(qphy->base + QUSB2PHY_PLL_TEST);
+			pll = readb(qphy->base + qphy->cfg->regs[QUSB2PHY_PLL_STATUS]);
+		}
+	}
+	scnprintf(g0345d_boot, sizeof(g0345d_boot),
+		  "AHB=%d RX1=%d POWER=%d TEST=%d PLL=%d LOCK=%d TRIM=%d",
+		  ahb, rx1, power, test, pll, pll < 0 ? -1 : !!(pll & PLL_LOCKED),
+		  !!qphy->cell);
+	dev_info(dev, "L028 %s\n", g0345d_boot);
+	if (device_create_file(dev, &dev_attr_g0345d_init))
+		dev_warn(dev, "L028 init sysfs unavailable\n");
+	if (device_create_file(dev, &dev_attr_g0345d_boot))
+		dev_warn(dev, "L028 snapshot sysfs unavailable\n");
+}
 
 static int qusb2_phy_probe(struct platform_device *pdev)
 {
@@ -1131,6 +1187,10 @@ static int qusb2_phy_probe(struct platform_device *pdev)
 
 	phy_provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
 
+	if (!IS_ERR(phy_provider) && of_machine_is_compatible("gree,g0345d") &&
+	    of_device_is_compatible(dev->of_node, "qcom,msm8996-qusb2-phy") &&
+	    platform_get_resource(pdev, IORESOURCE_MEM, 0)->start == 0x7411000)
+		g0345d_snapshot(dev, qphy);
 	return PTR_ERR_OR_ZERO(phy_provider);
 }
 

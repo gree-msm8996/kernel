@@ -371,6 +371,7 @@ properties:
 
       - items:
           - enum:
+              - gree,g0345d
               - oneplus,oneplus3
               - oneplus,oneplus3t
               - qcom,msm8996-mtp

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+#include "msm8996.dtsi"
+
+/ {
+	model = "Gree G0345D";
+	compatible = "gree,g0345d", "qcom,msm8996";
+	chassis-type = "handset";
+};

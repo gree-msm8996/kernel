@@ -1098,6 +1098,11 @@ enum ufshcd_mcq_opr {
  * @tx_eq_params: TX Equalization settings
  */
 struct ufs_hba {
+	u32 g0345d_tr_irq_count;
+	u32 g0345d_issue_db;
+	u32 g0345d_irq_db;
+	u32 g0345d_irq_is;
+	bool g0345d_handoff_verified;
 	void __iomem *mmio_base;
 
 	/* Virtual memory reference */

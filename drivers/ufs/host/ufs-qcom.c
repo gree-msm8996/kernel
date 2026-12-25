@@ -5,6 +5,7 @@
 
 #include <linux/acpi.h>
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/devfreq.h>
@@ -12,9 +13,12 @@
 #include <linux/interconnect.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
+#include <linux/regmap.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
+#include <linux/regulator/consumer.h>
 #include <linux/reset-controller.h>
 #include <linux/time.h>
 #include <linux/unaligned.h>
@@ -129,6 +133,8 @@ static void ufs_qcom_get_default_testbus_cfg(struct ufs_qcom_host *host);
 static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
 						   unsigned long freq, char *name);
 static int ufs_qcom_set_core_clk_ctrl(struct ufs_hba *hba, bool is_scale_up, unsigned long freq);
+
+static void ufs_qcom_dev_ref_clk_ctrl(struct ufs_qcom_host *host, bool enable);
 
 static struct ufs_qcom_host *rcdev_to_ufs_host(struct reset_controller_dev *rcd)
 {
@@ -503,10 +509,36 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
 
 	mode = host_params->hs_rate == PA_HS_MODE_B ? PHY_MODE_UFS_HS_B : PHY_MODE_UFS_HS_A;
 
+	/* Do not use the board calibration if the host is not exactly v2.2.0. */
+	if (of_machine_is_compatible("gree,g0345d") &&
+	    (!of_device_is_compatible(hba->dev->of_node, "qcom,msm8996-ufshc") ||
+	     host->hw_ver.major != 2 || host->hw_ver.minor != 2 || host->hw_ver.step)) {
+		dev_err(hba->dev, "RO9 unexpected UFS host, refusing calibration\n");
+		return -ENODEV;
+	}
+
+	if (of_machine_is_compatible("gree,g0345d")) {
+		if (!host->core_reset)
+			return -ENODEV;
+		dev_info(hba->dev, "RO9 pre-BCR cfg1=%08x hce=%x\n",
+			 ufshcd_readl(hba, REG_UFS_CFG1),
+			 ufshcd_readl(hba, REG_CONTROLLER_ENABLE));
+	}
+
 	/* Reset UFS Host Controller and PHY */
 	ret = ufs_qcom_host_reset(hba);
 	if (ret)
 		return ret;
+
+	if (of_machine_is_compatible("gree,g0345d")) {
+		u32 cfg1 = ufshcd_readl(hba, REG_UFS_CFG1);
+
+		/* BCR may have invalidated the software copy of the reference gate. */
+		host->is_dev_ref_clk_enabled = !!(cfg1 & host->dev_ref_clk_en_mask);
+		ufs_qcom_dev_ref_clk_ctrl(host, true);
+		dev_info(hba->dev, "RO9 post-BCR cfg1=%08x ref-on=%08x\n",
+			 cfg1, ufshcd_readl(hba, REG_UFS_CFG1));
+	}
 
 	if (phy->power_count)
 		phy_power_off(phy);
@@ -539,6 +571,9 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
 	}
 
 	ufs_qcom_select_unipro_mode(host);
+	if (of_machine_is_compatible("gree,g0345d"))
+		dev_info(hba->dev, "RO9 select-UniPro cfg1=%08x\n",
+			 ufshcd_readl(hba, REG_UFS_CFG1));
 
 	return 0;
 
@@ -558,7 +593,25 @@ out_disable_phy:
  */
 static void ufs_qcom_enable_hw_clk_gating(struct ufs_hba *hba)
 {
+	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	int err;
+
+	/*
+	 * G0345D experiment. The v2 controller failed DL_VS_CLK_CFG
+	 * immediately after enabling UTP clock gating. Keep UTP clocks
+	 * running through NOP and fDeviceInit. Do not touch other bits.
+	 */
+	if (host->hw_ver.major == 2 &&
+	    of_device_is_compatible(hba->dev->of_node, "qcom,msm8996-ufshc") &&
+	    of_machine_is_compatible("gree,g0345d")) {
+		u32 before = ufshcd_readl(hba, REG_UFS_CFG2);
+
+		ufshcd_rmwl(hba, REG_UFS_CFG2_CGC_EN_ALL, 0, REG_UFS_CFG2);
+		dev_info(hba->dev, "RO9 v%u.%u.%u CFG2 %08x -> %08x skip UniPro CGC\n",
+			 host->hw_ver.major, host->hw_ver.minor, host->hw_ver.step,
+			 before, ufshcd_readl(hba, REG_UFS_CFG2));
+		return;
+	}
 
 	/* Enable UTP internal clock gating */
 	ufshcd_rmwl(hba, REG_UFS_CFG2_CGC_EN_ALL, REG_UFS_CFG2_CGC_EN_ALL,
@@ -712,6 +765,86 @@ static void ufs_qcom_link_startup_post_change(struct ufs_hba *hba)
 			    UFS_AH8_CFG);
 }
 
+/* Read existing GCC regmap only. Offsets from gcc-msm8996.c and clk-rcg2.c. */
+static void g0345d_ro8_gcc(struct ufs_hba *hba)
+{
+	static const u32 regs[] = {
+		0x75000, 0x75004, 0x75028, 0x76018, 0x88008,
+		0x75008, 0x7500c, 0x75010, 0x75014, 0x75018, 0x7501c, 0x7600c, 0x76010,
+	};
+	struct device_node *node = of_find_compatible_node(NULL, NULL, "qcom,gcc-msm8996");
+	struct platform_device *pdev;
+	struct regmap *map;
+	unsigned int i;
+
+	if (!node)
+		return;
+	pdev = of_find_device_by_node(node);
+	of_node_put(node);
+	if (!pdev)
+		return;
+	map = dev_get_regmap(&pdev->dev, NULL);
+	if (map) {
+		for (i = 0; i < ARRAY_SIZE(regs); i++) {
+			u32 val = 0;
+			int ret = regmap_read(map, regs[i], &val);
+
+			dev_info(hba->dev, "RO9 gcc %05x=%08x rc=%d\n", regs[i], val, ret);
+		}
+	}
+	put_device(&pdev->dev);
+}
+
+/* Capture only local attributes. No DME_PEER access or power-mode change. */
+static int g0345d_ro8_link_info(struct ufs_qcom_host *host)
+{
+	struct ufs_hba *hba = host->hba;
+	struct ufs_vreg_info *v = &hba->vreg_info;
+	struct ufs_vreg *supplies[] = { v->vcc, v->vccq, v->vccq2, v->vdd_hba };
+	static const u16 attrs[] = {
+		DME_VS_CORE_CLK_CTRL, PA_PWRMODE, PA_TXGEAR, PA_RXGEAR,
+		PA_ACTIVETXDATALANES, PA_ACTIVERXDATALANES,
+		DL_FC0PROTTIMEOUTVAL, DL_TC0REPLAYTIMEOUTVAL, DL_AFC0REQTIMEOUTVAL,
+	};
+	struct ufs_clk_info *clki;
+	u32 cfg = ufshcd_readl(hba, REG_UFS_CFG1);
+	unsigned int i;
+
+	dev_info(hba->dev, "RO9 ref=%u phy_rst=%u reset_gpio=%u lane_clks=%u sys1=%u ahit=%08x\n",
+		 !!(cfg & host->dev_ref_clk_en_mask), !!(cfg & UFS_PHY_SOFT_RESET),
+		 !!host->device_reset, host->is_lane_clks_enabled,
+		 ufshcd_readl(hba, REG_UFS_SYS1CLK_1US),
+		 ufshcd_readl(hba, REG_AUTO_HIBERNATE_IDLE_TIMER));
+	list_for_each_entry(clki, &hba->clk_list_head, list)
+		if (!IS_ERR_OR_NULL(clki->clk))
+			dev_info(hba->dev, "RO9 clock %s rate=%lu enabled=%d sw=%d\n",
+				 clki->name, clk_get_rate(clki->clk),
+				 __clk_is_enabled(clki->clk), clki->enabled);
+	for (i = 0; i < host->num_clks; i++)
+		if (!IS_ERR_OR_NULL(host->clks[i].clk))
+			dev_info(hba->dev, "RO9 lane %s rate=%lu enabled=%d\n",
+				 host->clks[i].id, clk_get_rate(host->clks[i].clk),
+				 __clk_is_enabled(host->clks[i].clk));
+	for (i = 0; i < ARRAY_SIZE(supplies); i++) {
+		struct ufs_vreg *r = supplies[i];
+
+		if (r && !IS_ERR_OR_NULL(r->reg))
+			dev_info(hba->dev, "RO9 supply %s enabled=%d sw=%d\n",
+				 r->name, regulator_is_enabled(r->reg), r->enabled);
+	}
+	g0345d_ro8_gcc(hba);
+	for (i = 0; i < ARRAY_SIZE(attrs); i++) {
+		u32 val = 0;
+		int ret = ufshcd_dme_get(hba, UIC_ARG_MIB(attrs[i]), &val);
+
+		dev_info(hba->dev, "RO9 local mib=%04x val=%08x rc=%d\n",
+			 attrs[i], val, ret);
+		if (ret)
+			return ret < 0 ? ret : -EIO;
+	}
+	return 0;
+}
+
 static int ufs_qcom_link_startup_notify(struct ufs_hba *hba,
 					enum ufs_notify_change_status status)
 {
@@ -727,8 +860,10 @@ static int ufs_qcom_link_startup_notify(struct ufs_hba *hba,
 		}
 
 		err = ufs_qcom_set_core_clk_ctrl(hba, true, ULONG_MAX);
-		if (err)
+		if (err) {
 			dev_err(hba->dev, "cfg core clk ctrl failed\n");
+			return err;
+		}
 		/*
 		 * Some UFS devices (and may be host) have issues if LCC is
 		 * enabled. So we are setting PA_Local_TX_LCC_Enable to 0
@@ -748,6 +883,12 @@ static int ufs_qcom_link_startup_notify(struct ufs_hba *hba,
 				      REG_UFS_DEBUG_SPARE_CFG);
 		break;
 	case POST_CHANGE:
+		if (of_machine_is_compatible("gree,g0345d"))
+			dev_info(hba->dev, "RO9 link-up cfg1=%08x hcs=%08x\n",
+				 ufshcd_readl(hba, REG_UFS_CFG1),
+				 ufshcd_readl(hba, REG_CONTROLLER_STATUS));
+		if (of_machine_is_compatible("gree,g0345d"))
+			err = g0345d_ro8_link_info(host);
 		ufs_qcom_link_startup_post_change(hba);
 		break;
 	default:
@@ -1408,6 +1549,12 @@ static void ufs_qcom_set_caps(struct ufs_hba *hba)
 {
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 
+	/* Leave the diagnostic link in PWM-G1 with clocks running. */
+	if (of_machine_is_compatible("gree,g0345d")) {
+		ufs_qcom_set_host_caps(hba);
+		return;
+	}
+
 	hba->caps |= UFSHCD_CAP_CLK_GATING | UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
 	hba->caps |= UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_WB_WITH_CLK_SCALING;
 	hba->caps |= UFSHCD_CAP_AUTO_BKOPS_SUSPEND;
@@ -1840,6 +1987,10 @@ set_core_clk_ctrl:
 			    &core_clk_ctrl_reg);
 	if (err)
 		return err;
+
+	if (of_machine_is_compatible("gree,g0345d"))
+		dev_info(hba->dev, "RO9 UniPro core before=%08x cycles/us=%u\n",
+			 core_clk_ctrl_reg, cycles_in_1us);
 
 	/* Bit mask is different for UFS host controller V4.0.0 onwards */
 	if (host->hw_ver.major >= 4) {

@@ -599,6 +599,7 @@ static int qcom_cpu_clk_msm8996_driver_probe(struct platform_device *pdev)
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
+	dev_info(dev, "L028 cpu probe begin\n");
 	ret = qcom_cpu_clk_msm8996_register_clks(dev, regmap);
 	if (ret)
 		return ret;
@@ -606,7 +607,9 @@ static int qcom_cpu_clk_msm8996_driver_probe(struct platform_device *pdev)
 	data->hws[0] = &pwrcl_pmux.clkr.hw;
 	data->hws[1] = &perfcl_pmux.clkr.hw;
 
-	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, data);
+	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, data);
+	dev_info(dev, "L028 APCC rc=%d PWR=%lu PERF=%lu Hz\n", ret, clk_hw_get_rate(data->hws[0]), clk_hw_get_rate(data->hws[1]));
+	return ret;
 }
 
 static const struct of_device_id qcom_cpu_clk_msm8996_match_table[] = {

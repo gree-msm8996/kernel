@@ -15,6 +15,13 @@ menuconfig QCOM_SOC
 
 if QCOM_SOC
 
+config G0345D_TSENS_RO
+	bool "G0345D MSM8996 TSENS0 read-only diagnostic"
+	depends on ARCH_QCOM && OF && SYSFS && !QCOM_TSENS
+	help
+	  Read the existing CPU sensors on this board. The diagnostic
+	  leaves the firmware's interrupt, trip and power settings alone.
+
 config QCOM_AOSS_QMP
 	tristate "Qualcomm AOSS Driver"
 	depends on MAILBOX

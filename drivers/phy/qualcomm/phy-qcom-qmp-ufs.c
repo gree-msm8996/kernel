@@ -155,6 +155,91 @@ static const struct qmp_phy_init_tbl milos_ufsphy_pcs[] = {
 	QMP_PHY_INIT_CFG(QPHY_V6_PCS_UFS_RX_HSGEAR_CAPABILITY, 0x04),
 };
 
+/*
+ * G0345D, QMP 14 nm with host v2.2.0. Keep the stock write order,
+ * including the interleaved COM, TX0, RX0 and PCS tail. Offsets are
+ * relative to the single MMIO window on this board. The host driver
+ * checks the controller revision before powering up this PHY.
+ */
+static const struct qmp_phy_init_tbl g0345d_ufsphy_220[] = {
+	QMP_PHY_INIT_CFG(0xc00 + QPHY_V2_PCS_UFS_POWER_DOWN_CONTROL, 0x01),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_CMN_CONFIG, 0x0e),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_SYSCLK_EN_SEL, 0x14),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_CLK_SELECT, 0x30),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_SYS_CLK_CTRL, 0x02),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_BIAS_EN_CLKBUFLR_EN, 0x08),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_BG_TIMER, 0x0a),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_HSCLK_SEL, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_CORECLK_DIV, 0x0a),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_CORECLK_DIV_MODE1, 0x0a),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_LOCK_CMP_EN, 0x01),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE_CTRL, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_RESETSM_CNTRL, 0x20),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_CORE_CLK_EN, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_LOCK_CMP_CFG, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE_TIMER1, 0xff),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE_TIMER2, 0x3f),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE_MAP, 0x04),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_SVS_MODE_CLK_SEL, 0x05),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_DEC_START_MODE0, 0x82),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_DIV_FRAC_START1_MODE0, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_DIV_FRAC_START2_MODE0, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_DIV_FRAC_START3_MODE0, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_CP_CTRL_MODE0, 0x0b),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_PLL_RCTRL_MODE0, 0x16),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_PLL_CCTRL_MODE0, 0x28),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_INTEGLOOP_GAIN0_MODE0, 0x80),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_INTEGLOOP_GAIN1_MODE0, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE1_MODE0, 0x28),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE2_MODE0, 0x02),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_LOCK_CMP1_MODE0, 0xff),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_LOCK_CMP2_MODE0, 0x0c),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_LOCK_CMP3_MODE0, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_DEC_START_MODE1, 0x98),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_DIV_FRAC_START1_MODE1, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_DIV_FRAC_START2_MODE1, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_DIV_FRAC_START3_MODE1, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_CP_CTRL_MODE1, 0x0b),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_PLL_RCTRL_MODE1, 0x16),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_PLL_CCTRL_MODE1, 0x28),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_INTEGLOOP_GAIN0_MODE1, 0x80),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_INTEGLOOP_GAIN1_MODE1, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE1_MODE1, 0xd6),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE2_MODE1, 0x00),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_LOCK_CMP1_MODE1, 0x32),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_LOCK_CMP2_MODE1, 0x0f),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_LOCK_CMP3_MODE1, 0x00),
+	QMP_PHY_INIT_CFG(0x400 + QSERDES_V2_TX_HIGHZ_TRANSCEIVEREN_BIAS_DRVR_EN, 0x45),
+	QMP_PHY_INIT_CFG(0x400 + QSERDES_V2_TX_LANE_MODE, 0x06),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_SIGDET_LVL, 0x24),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_SIGDET_CNTRL, 0x0f),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_RX_INTERFACE_MODE, 0x40),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_SIGDET_DEGLITCH_CNTRL, 0x1e),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_UCDR_FASTLOCK_FO_GAIN, 0x0b),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_RX_TERM_BW, 0x5b),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_RX_EQ_GAIN1_LSB, 0xff),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_RX_EQ_GAIN1_MSB, 0x3f),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_RX_EQ_GAIN2_LSB, 0xff),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_RX_EQ_GAIN2_MSB, 0x3f),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_RX_EQU_ADAPTOR_CNTRL2, 0x0d),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_PLL_IVCO, 0x0f),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_BG_TRIM, 0x0f),
+	QMP_PHY_INIT_CFG(0xc00 + QPHY_V2_PCS_UFS_RX_PWM_GEAR_BAND, 0x15),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_RESCODE_DIV_NUM, 0x40),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_CMN_MISC2, 0x63),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_UCDR_SVS_SO_GAIN_HALF, 0x04),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_UCDR_SVS_SO_GAIN_QUARTER, 0x04),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_UCDR_SVS_SO_GAIN, 0x04),
+	QMP_PHY_INIT_CFG(0x600 + QSERDES_V2_RX_UCDR_SO_SATURATION_AND_ENABLE, 0x4b),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE_INITVAL1, 0xff),
+	QMP_PHY_INIT_CFG(QSERDES_V2_COM_VCO_TUNE_INITVAL2, 0x00),
+	QMP_PHY_INIT_CFG(0xc00 + QPHY_V2_PCS_UFS_RX_SIGDET_CTRL2, 0x6c),
+	QMP_PHY_INIT_CFG(0xc00 + QPHY_V2_PCS_UFS_TX_LARGE_AMP_DRV_LVL, 0x0a),
+	QMP_PHY_INIT_CFG(0xc00 + QPHY_V2_PCS_UFS_TX_SMALL_AMP_DRV_LVL, 0x02),
+	QMP_PHY_INIT_CFG(0xc00 + QPHY_V2_PCS_UFS_RX_MIN_STALL_NOCONFIG_TIME_CAP, 0x28),
+	QMP_PHY_INIT_CFG(0xc00 + QPHY_V2_PCS_UFS_RX_SYM_RESYNC_CTRL, 0x03),
+};
+
 static const struct qmp_phy_init_tbl msm8996_ufsphy_serdes[] = {
 	QMP_PHY_INIT_CFG(QSERDES_V2_COM_CMN_CONFIG, 0x0e),
 	QMP_PHY_INIT_CFG(QSERDES_V2_COM_SYSCLK_EN_SEL, 0xd7),
@@ -2075,6 +2160,19 @@ static int qmp_ufs_power_on(struct phy *phy)
 	if (ret)
 		goto err_disable_regulators;
 
+	if (cfg == &msm8996_ufsphy_cfg && of_machine_is_compatible("gree,g0345d")) {
+		int i;
+
+		for (i = 0; i < qmp->num_clks; i++)
+			dev_info(qmp->dev, "RO9 PHY clock %s rate=%lu enabled=%d\n",
+				 qmp->clks[i].id, clk_get_rate(qmp->clks[i].clk),
+				 __clk_is_enabled(qmp->clks[i].clk));
+		for (i = 0; i < cfg->num_vregs; i++)
+			dev_info(qmp->dev, "RO9 PHY supply %s enabled=%d\n",
+				 qmp->vregs[i].supply,
+				 regulator_is_enabled(qmp->vregs[i].consumer));
+	}
+
 	qphy_setbits(pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL], SW_PWRDN);
 	return 0;
 
@@ -2096,7 +2194,25 @@ static int qmp_ufs_phy_calibrate(struct phy *phy)
 	if (ret)
 		return ret;
 
-	qmp_ufs_init_registers(qmp, cfg);
+	if (cfg == &msm8996_ufsphy_cfg && of_machine_is_compatible("gree,g0345d")) {
+		/* A split legacy mapping cannot use absolute offsets. */
+		if (qmp->tx != qmp->serdes + 0x400 || qmp->rx != qmp->serdes + 0x600 ||
+		    qmp->pcs != qmp->serdes + 0xc00) {
+			reset_control_deassert(qmp->ufs_reset);
+			return -EINVAL;
+		}
+		qmp_configure(qmp->dev, qmp->serdes, g0345d_ufsphy_220,
+			      ARRAY_SIZE(g0345d_ufsphy_220));
+		if (qmp->mode == PHY_MODE_UFS_HS_B)
+			writel(0x44, qmp->serdes + QSERDES_V2_COM_VCO_TUNE_MAP);
+		dev_info(qmp->dev, "RO9 QMP v2.2.0 rate=%c gear=%u vco=%02x pwm=%02x rx=%02x\n",
+			 qmp->mode == PHY_MODE_UFS_HS_B ? 'B' : 'A', qmp->submode,
+			 readl(qmp->serdes + QSERDES_V2_COM_VCO_TUNE_MAP),
+			 readl(pcs + QPHY_V2_PCS_UFS_RX_PWM_GEAR_BAND),
+			 readl(qmp->rx + QSERDES_V2_RX_RX_INTERFACE_MODE));
+	} else {
+		qmp_ufs_init_registers(qmp, cfg);
+	}
 
 	ret = reset_control_deassert(qmp->ufs_reset);
 	if (ret)
@@ -2115,6 +2231,22 @@ static int qmp_ufs_phy_calibrate(struct phy *phy)
 	if (ret) {
 		dev_err(qmp->dev, "phy initialization timed-out\n");
 		return ret;
+	}
+
+	/* Downstream 14 nm UFS_PHY_LINECFG_DISABLE. UniPro 1.6 leaves RX enabled. */
+	if (cfg == &msm8996_ufsphy_cfg && of_machine_is_compatible("gree,g0345d")) {
+		u32 before = readl(pcs + 0x138);
+		u32 after;
+
+		if (before == U32_MAX)
+			return -EIO;
+		if (before & BIT(1))
+			writel(before & ~BIT(1), pcs + 0x138);
+		after = readl(pcs + 0x138);
+		dev_info(qmp->dev, "RO9 RX LineCfg disable=%08x -> %08x pcs=%08x\n",
+			 before, after, val);
+		if (after != (before & ~BIT(1)))
+			return -EIO;
 	}
 
 	return 0;

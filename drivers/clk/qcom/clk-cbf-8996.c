@@ -277,6 +277,7 @@ static int qcom_msm8996_cbf_probe(struct platform_device *pdev)
 		return PTR_ERR(regmap);
 
 	/* Select GPLL0 for 300MHz for the CBF clock */
+	dev_info(dev, "L028 cbf probe begin\n");
 	regmap_write(regmap, CBF_MUX_OFFSET, 0x3);
 
 	/* Ensure write goes through before PLLs are reconfigured */
@@ -328,7 +329,9 @@ static int qcom_msm8996_cbf_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return qcom_msm8996_cbf_icc_register(pdev, &cbf_mux.clkr.hw);
+	ret = qcom_msm8996_cbf_icc_register(pdev, &cbf_mux.clkr.hw);
+	dev_info(dev, "L028 CBF rc=%d rate=%lu Hz\n", ret, clk_hw_get_rate(&cbf_mux.clkr.hw));
+	return ret;
 }
 
 static void qcom_msm8996_cbf_remove(struct platform_device *pdev)

@@ -100,6 +100,9 @@ static int qcom_wdt_ping(struct watchdog_device *wdd)
 	struct qcom_wdt *wdt = to_qcom_wdt(wdd);
 
 	writel(1, wdt_addr(wdt, WDT_RST));
+	if (of_machine_is_compatible("gree,g0345d"))
+		dev_info_once(wdd->parent, "G0345D WDT first ping sts=0x%x\n",
+			      readl(wdt_addr(wdt, WDT_STS)));
 	return 0;
 }
 
@@ -327,6 +330,13 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	wdt->wdd.parent = dev;
 	wdt->layout = data->offset;
 
+	/* Log the bootloader's settings before the normal takeover. */
+	if (of_machine_is_compatible("gree,g0345d"))
+		dev_info(dev, "G0345D WDT inherited en=0x%x sts=0x%x bark=0x%x bite=0x%x rate=%lu\n",
+			 readl(wdt_addr(wdt, WDT_EN)), readl(wdt_addr(wdt, WDT_STS)),
+			 readl(wdt_addr(wdt, WDT_BARK_TIME)), readl(wdt_addr(wdt, WDT_BITE_TIME)),
+			 wdt->rate);
+
 	ret = qcom_wdt_get_bootstatus(dev, wdt, data);
 	if (ret)
 		dev_err(dev, "failed to get the bootstatus, %d\n", ret);
@@ -353,6 +363,12 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	ret = devm_watchdog_register_device(dev, &wdt->wdd);
 	if (ret)
 		return ret;
+
+	if (of_machine_is_compatible("gree,g0345d"))
+		dev_info(dev, "G0345D WDT registered running=%u timeout=%u en=0x%x bark=0x%x bite=0x%x\n",
+			 watchdog_hw_running(&wdt->wdd), wdt->wdd.timeout,
+			 readl(wdt_addr(wdt, WDT_EN)), readl(wdt_addr(wdt, WDT_BARK_TIME)),
+			 readl(wdt_addr(wdt, WDT_BITE_TIME)));
 
 	platform_set_drvdata(pdev, wdt);
 	return 0;

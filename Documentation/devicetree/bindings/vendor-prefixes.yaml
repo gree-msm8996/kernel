@@ -706,6 +706,8 @@ patternProperties:
     description: GPLUS
   "^graperain,.*":
     description: Shenzhen Graperain Technology Co., Ltd.
+  "^gree,.*":
+    description: Gree Electric Appliances, Inc.
   "^grinn,.*":
     description: Grinn
   "^grmn,.*":
