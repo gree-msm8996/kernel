@@ -409,6 +409,7 @@ static int psci_idle_init_cpu(struct device *dev, int cpu)
 		return ret;
 	}
 
+	for (int j=1;j<drv->state_count;j++) drv->states[j].flags |= CPUIDLE_FLAG_OFF;
 	ret = cpuidle_register(drv, NULL);
 	if (ret)
 		goto deinit;
