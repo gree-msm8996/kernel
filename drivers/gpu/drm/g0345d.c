@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* G0345D isolated MDSS power vote and atomic validation. */
+#include <linux/backlight.h>
 #include <linux/dma-mapping.h>
+#include <linux/dma-map-ops.h>
+#include <linux/cma.h>
 #include <linux/dma-resv.h>
 #include <linux/workqueue.h>
 #include <linux/interrupt.h>
@@ -35,7 +38,7 @@ struct hand {
  bool owned,stopped,trial_active,edge_ok;
  int line;
  struct completion edge;
- u32 hits,saved_mask,delivered;
+ u32 hits,saved_mask,delivered,explicit_fences,queued_writes;
  struct delayed_work rescue;
  atomic_t attempted;
  struct drm_device drm;
@@ -61,6 +64,21 @@ static const struct drm_connector_funcs conops={
  .destroy=drm_connector_cleanup,.atomic_duplicate_state=drm_atomic_helper_connector_duplicate_state,
  .atomic_destroy_state=drm_atomic_helper_connector_destroy_state,
 };
+/* Accept only local buffers wholly in the selected contiguous DMA pool,
+ * with no translation, truncation, or alignment outside the handoff range. */
+static bool scanout_dma_ok(struct drm_simple_display_pipe *pipe,struct drm_gem_dma_object *obj)
+{
+ struct device *dev=pipe->crtc.dev->dev;
+ struct cma *area=dev_get_cma_area(dev);
+ u64 lo,hi,addr;
+ if(!obj || obj->base.import_attach || !area || !obj->base.size)return false;
+ addr=obj->dma_addr;
+ lo=cma_get_base(area);
+ hi=lo+cma_get_size(area);
+ return lo>=0xfb800000ULL && hi<=BIT_ULL(32) && hi>lo && addr>=lo &&
+        addr<hi && obj->base.size<=hi-addr;
+}
+
 static int check(struct drm_simple_display_pipe *pipe,struct drm_plane_state *s,
                  struct drm_crtc_state *c)
 {
@@ -70,7 +88,7 @@ static int check(struct drm_simple_display_pipe *pipe,struct drm_plane_state *s,
  c->no_vblank=true;
  if(!fb)return 0;
  obj=drm_fb_dma_get_gem_obj(fb,0);
- if(!obj || obj->base.import_attach || obj->dma_addr<0xfd800000ULL ||
+ if(!scanout_dma_ok(pipe,obj) ||
     !IS_ALIGNED(obj->dma_addr,PAGE_SIZE) || obj->base.size<4352ULL*2160 ||
     upper_32_bits((u64)obj->dma_addr+obj->base.size-1) ||
     fb->width!=1080 || fb->height!=2160 || fb->pitches[0]!=4352 ||
@@ -97,8 +115,8 @@ static void commit_tail(struct drm_atomic_commit *state)
  drm_atomic_helper_commit_modeset_disables(dev,state);
  drm_atomic_helper_commit_planes(dev,state,0);
  drm_atomic_helper_commit_modeset_enables(dev,state);
- /* Blocking modesets have no userspace event. The helper still installs
-  * an internal completion. Finish it after synchronous latch/restore;
+ /* A blocking modeset can have a userspace or internal event.
+  * Deliver either one only after synchronous latch/restore;
   * ordinary nonblocking flips keep their physical IRQ path. */
  struct drm_crtc *crtc;
  struct drm_crtc_state *cs;
@@ -285,7 +303,7 @@ static int prepare_edge(struct hand *h)
  readl(b+0x1014);
  return 0;
 }
-static void restore(struct hand *h)
+static void restore_at(struct hand *h, const char *why)
 {
  int rc;
  h->stopped=true;
@@ -299,27 +317,43 @@ static void restore(struct hand *h)
  rc=select_frame(h->regs,SPLASH);
  msleep(40);
  if(readl(h->regs+0x50a4)!=SPLASH || (readl(h->regs+0x1014)&BIT(26)))rc=-EIO;
- pr_info("L069AT23 restore=%d\n",rc);
+ pr_info("L069AT23 restore=%d %s\n",rc,why);
  if(!rc){drm_framebuffer_put(h->held);h->held=NULL;
   if(h->third){drm_framebuffer_put(h->third);h->third=NULL;}
   if(h->second){drm_framebuffer_put(h->second);h->second=NULL;}
  }
+}
+static void bl_set(bool on)
+{
+ struct backlight_device *bd=backlight_device_get_by_name("g0345d-dcs");
+ int rc;
+ if(!bd)return;
+ if(!on){
+  rc=backlight_disable(bd);
+ }else{
+  if(bd->props.brightness<=0)bd->props.brightness=64;
+  rc=backlight_enable(bd);
+ }
+ pr_info("L107 bl=%d rc=%d bri=%d\n",on,rc,bd->props.brightness);
+ put_device(&bd->dev);
 }
 static void rescue(struct work_struct *work)
 {
  struct hand *h=container_of(to_delayed_work(work),struct hand,rescue);
  mutex_lock(&h->gate);
  pr_warn("L069AT23 watchdog\n");
- restore(h);
+ restore_at(h,"watchdog");
+ bl_set(true);
  mutex_unlock(&h->gate);
 }
 static void hide(struct drm_simple_display_pipe *pipe)
 {
  struct hand *h=container_of(pipe,struct hand,pipe);
  cancel_delayed_work_sync(&h->rescue);
+ bl_set(false);
  drm_crtc_vblank_off(&pipe->crtc);
  WRITE_ONCE(h->trial_active,false);
- restore(h);
+ restore_at(h,"disable");
  if(!h->held)atomic_set(&h->attempted,0);
 }
 static void show(struct drm_simple_display_pipe *pipe,struct drm_crtc_state *c,
@@ -336,8 +370,8 @@ static void show(struct drm_simple_display_pipe *pipe,struct drm_crtc_state *c,
  msleep(40);
  if(readl(h->regs+0x1014)&BIT(26))rc=-EIO;
  pr_info("L069AT23 enable fb=%u rc=%d live=%08x\n",p->fb->base.id,rc,readl(h->regs+0x50a4));
- if(rc)restore(h);
- else schedule_delayed_work(&h->rescue,msecs_to_jiffies(60000));
+ if(rc){restore_at(h,"enable");bl_set(true);}
+ else{bl_set(true);schedule_delayed_work(&h->rescue,msecs_to_jiffies(300000));}
 }
 static void flip(struct drm_simple_display_pipe *pipe,struct drm_plane_state *old)
 {
@@ -350,30 +384,47 @@ static void flip(struct drm_simple_display_pipe *pipe,struct drm_plane_state *ol
  mutex_lock(&h->gate);
  if(h->stopped || !h->held)goto out;
  if(fb!=h->held && fb!=h->second && fb!=h->third){
-  if(h->third){restore(h);goto out;}
+  if(h->third){restore_at(h,"fourth");goto out;}
   drm_framebuffer_get(fb);
   if(!h->second)h->second=fb;else h->third=fb;
  }
  addr=drm_fb_dma_get_gem_obj(fb,0)->dma_addr;
  if(readl(b+0x50a4)!=drm_fb_dma_get_gem_obj(old->fb,0)->dma_addr ||
-    readl(b+0x2018) || (readl(b+0x1014)&BIT(26))){restore(h);goto out;}
- if(prepare_edge(h)){restore(h);goto out;}
+    readl(b+0x2018) || (readl(b+0x1014)&BIT(26))){restore_at(h,"scan");goto out;}
+ if(prepare_edge(h)){restore_at(h,"edge");goto out;}
  writel(addr,b+0x5014);
  writel(BIT(0),b+0x2018);
+ const char *fail="flush";
  rc=readl_poll_timeout(b+0x2018,v,!v,250,80000);
- if(!rc)rc=readl_poll_timeout(b+0x50a4,v,v==addr,500,80000);
  if(!rc){
+  fail="latch";
+  rc=readl_poll_timeout(b+0x50a4,v,v==addr,500,80000);
+ }
+ if(!rc){
+  fail="vget";
   rc=drm_crtc_vblank_get(&pipe->crtc);
   if(!rc){
    rc=wait_edge(h);
-   if(!rc && !drm_crtc_handle_vblank(&pipe->crtc))rc=-EIO;
+   fail=rc==-ETIMEDOUT?"irqtime":"irqstat";
+   if(!rc && !drm_crtc_handle_vblank(&pipe->crtc)){rc=-EIO;fail="vblank";}
    drm_crtc_vblank_put(&pipe->crtc);
   }
  }
- if(readl(b+0x50a4)!=addr)rc=-EIO;
- if(readl(b+0x1014)&BIT(26))rc=-EIO;
+ if(!rc && readl(b+0x50a4)!=addr){rc=-EIO;fail="address";}
+ if(readl(b+0x1014)&BIT(26)){rc=-EIO;fail="under";}
+ /* A verified latch and vblank retire the previous scanout. Keep
+  * both references on error until restore verifies the splash address. */
+ if(!rc && h->second && h->second==fb && h->held==old->fb){
+  struct drm_framebuffer *prev=h->held;
+  h->held=h->second;
+  h->second=NULL;
+  drm_framebuffer_put(prev);
+ }
+ if(!rc)cancel_delayed_work(&h->rescue);
+ if(!rc && (h->hits==2 || !(h->hits%32)))
+  pr_info("L100 latch hits=%u explicit=%u pending=%u\n",h->hits,h->explicit_fences,h->queued_writes);
  if(rc || h->hits<=2 || !(h->hits%120))pr_info("L069AT23 flip fb=%u rc=%d live=%08x\n",fb->base.id,rc,readl(b+0x50a4));
- if(rc)restore(h);
+ if(rc)restore_at(h,fail);
  else if(pipe->crtc.state->event){
   unsigned long flags;
   spin_lock_irqsave(&h->drm.event_lock,flags);
@@ -385,7 +436,7 @@ static void flip(struct drm_simple_display_pipe *pipe,struct drm_plane_state *ol
 out:
  mutex_unlock(&h->gate);
 }
-static int guarded_commit(struct drm_device *dev,struct drm_atomic_commit *state,bool nonblock)
+static int checked_commit(struct drm_device *dev,struct drm_atomic_commit *state,bool nonblock)
 {
  struct hand *h=container_of(dev,struct hand,drm);
  struct drm_crtc_state *c=drm_atomic_get_new_crtc_state(state,&h->pipe.crtc);
@@ -393,7 +444,18 @@ static int guarded_commit(struct drm_device *dev,struct drm_atomic_commit *state
  struct drm_gem_dma_object *obj;
  char *page;
  int ret=-EAGAIN;
- if(!c || ((nonblock || c->event) && (!c->active || drm_atomic_crtc_needs_modeset(c))))return -EOPNOTSUPP;
+ if(!c || (!c->active && (nonblock || c->event)))return -EOPNOTSUPP;
+ /* On resume Denial requests a blocking enable with PAGE_FLIP_EVENT.
+  * Only allow it for a previously disabled CRTC, with no old scanout.
+  * commit_tail signals this event after the hardware latch. */
+ if(drm_atomic_crtc_needs_modeset(c) && (nonblock || c->event)){
+  struct drm_crtc_state *old=drm_atomic_get_old_crtc_state(state,&h->pipe.crtc);
+  struct drm_plane_state *prior=drm_atomic_get_old_plane_state(state,&h->pipe.plane);
+  if(nonblock || !c->active || !c->enable || !old || old->active || old->enable ||
+     !prior || prior->fb || prior->crtc || !h->stopped || h->held || h->owned)
+   return -EOPNOTSUPP;
+  pr_info_ratelimited("L101 accepting eventful DPMS wake\n");
+ }
  if(!c->active){
   if(c->enable || (p && p->fb))return -EINVAL;
   return drm_atomic_helper_commit(dev,state,false);
@@ -406,7 +468,13 @@ static int guarded_commit(struct drm_device *dev,struct drm_atomic_commit *state
   struct drm_plane_state *prior=drm_atomic_get_old_plane_state(state,&h->pipe.plane);
   if(!prior || !prior->fb || !prior->crtc || !atomic_read(&h->attempted) || h->stopped)return -EINVAL;
   if(!nonblock || !c->event || prior->fb==p->fb)return -EINVAL;
-  if(!dma_resv_test_signaled(obj->base.resv,DMA_RESV_USAGE_WRITE))return -EBUSY;
+  /* Simple KMS uses drm_gem_plane_helper_prepare_fb(). The atomic
+   * worker waits on IN_FENCE_FD (or the GEM implicit writer) and on
+   * earlier commits before calling flip(). A pending write is a normal
+   * non-blocking hand-off. Never switch scanout here in ioctl context. */
+  if(p->fence)h->explicit_fences++;
+  if(!dma_resv_test_signaled(obj->base.resv,DMA_RESV_USAGE_WRITE))
+   h->queued_writes++;
   return drm_atomic_helper_commit(dev,state,true);
  }
  if(atomic_read(&h->attempted))return -EBUSY;
@@ -422,7 +490,31 @@ static int guarded_commit(struct drm_device *dev,struct drm_atomic_commit *state
  ret=drm_atomic_helper_commit(dev,state,false);
  if(ret)atomic_set(&h->attempted,0);
 done:
+ if(ret==-EAGAIN)pr_warn_ratelimited("L101 refused state: %.190s\n",page);
  free_page((unsigned long)page);
+ return ret;
+}
+
+static int guarded_commit(struct drm_device *dev,struct drm_atomic_commit *s,bool nb)
+{
+ struct hand *h=container_of(dev,struct hand,drm);
+ struct drm_crtc_state *c=drm_atomic_get_new_crtc_state(s,&h->pipe.crtc);
+ struct drm_plane_state *p=drm_atomic_get_new_plane_state(s,&h->pipe.plane);
+ struct drm_plane_state *prev=drm_atomic_get_old_plane_state(s,&h->pipe.plane);
+ unsigned int a=prev && prev->fb ? prev->fb->base.id:0;
+ unsigned int b=p && p->fb ? p->fb->base.id:0;
+ unsigned int flags= ((!!c)<<7) | ((c && c->active)<<6) | ((c && c->enable)<<5) |
+      ((c && drm_atomic_crtc_needs_modeset(c))<<4) | ((c && c->event)<<3) |
+      ((p && p->fence)<<2) | (nb<<1) | (!!p);
+ char comm[TASK_COMM_LEN];
+ int ret;
+ get_task_comm(comm,current);
+ if(!c || !c->active)
+  pr_info_ratelimited("L100 off %s flags=%02x from=%u to=%u\n",comm,flags,a,b);
+ ret=checked_commit(dev,s,nb);
+ if(ret)
+  pr_info_ratelimited("L100 reject %s flags=%02x from=%u to=%u ret=%d stopped=%u tried=%d\n",
+       comm,flags,a,b,ret,h->stopped,atomic_read(&h->attempted));
  return ret;
 }
 static struct attribute *scan_attrs[]={&dev_attr_scan_status.attr,&dev_attr_stream_route.attr,NULL};
@@ -436,7 +528,13 @@ static int probe(struct platform_device *pdev)
  struct hand *h;
  struct drm_device *drm;
  int ret;
+ struct cma *area;
  if(!of_machine_is_compatible("gree,g0345d"))return -ENODEV;
+ area=dev_get_cma_area(dev);
+ if(!area || cma_get_size(area)!=0x4800000 ||
+    cma_get_base(area)!=0xfb800000ULL)
+  return dev_err_probe(dev,-ERANGE,"unexpected display CMA range\n");
+ pr_info("L100 verified display CMA 72 MiB at 0xfb800000\n");
  ret=dma_set_mask_and_coherent(dev,DMA_BIT_MASK(32));
  if(ret)return ret;
  h=devm_drm_dev_alloc(dev,&drv,struct hand,drm);
