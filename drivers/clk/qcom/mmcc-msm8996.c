@@ -71,6 +71,7 @@ static const struct pll_vco mmpll_t_vco[] = {
 	{ 500000000, 1500000000, 0 },
 };
 
+/* Kept enabled for the bootloader-configured MDP5 hand-off clock tree. */
 static struct clk_alpha_pll mmpll0_early = {
 	.offset = 0x0,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_DEFAULT],
@@ -85,6 +86,7 @@ static struct clk_alpha_pll mmpll0_early = {
 				{ .fw_name = "xo", .name = "xo_board" },
 			},
 			.num_parents = 1,
+			.flags = CLK_IGNORE_UNUSED,
 			.ops = &clk_alpha_pll_ops,
 		},
 	},
@@ -1551,6 +1553,7 @@ static struct clk_branch smmu_rot_axi_clk = {
 	},
 };
 
+/* Bootloader display hand-off leaves the MDSS/MDP/SMMU path running. */
 static struct clk_branch smmu_mdp_ahb_clk = {
 	.halt_reg = 0x2454,
 	.clkr = {
@@ -1562,7 +1565,7 @@ static struct clk_branch smmu_mdp_ahb_clk = {
 				&ahb_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -1579,7 +1582,7 @@ static struct clk_branch smmu_mdp_axi_clk = {
 				&axi_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -1919,7 +1922,7 @@ static struct clk_branch mdss_ahb_clk = {
 				&ahb_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -1953,7 +1956,7 @@ static struct clk_branch mdss_axi_clk = {
 				&axi_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -1970,7 +1973,7 @@ static struct clk_branch mdss_pclk0_clk = {
 				&pclk0_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -2004,7 +2007,7 @@ static struct clk_branch mdss_mdp_clk = {
 				&mdp_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -2038,7 +2041,7 @@ static struct clk_branch mdss_vsync_clk = {
 				&vsync_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -2072,7 +2075,7 @@ static struct clk_branch mdss_byte0_clk = {
 				&byte0_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -2106,7 +2109,7 @@ static struct clk_branch mdss_esc0_clk = {
 				&esc0_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},

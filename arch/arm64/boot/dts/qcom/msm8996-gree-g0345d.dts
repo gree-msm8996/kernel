@@ -135,13 +135,13 @@
 
 
 	/*
-	 * Bootloader hand-off MDP5/KMS pipe.  The driver expects a single
-	 * 1 MiB mapping covering MDSS (0x900000..0xa00000), the MDSS interrupt
-	 * and the two MDP memory interconnect paths.
+	 * Bootloader hand-off MDP5/KMS pipe.  The driver only uses MDSS/MDP5
+	 * registers up to offset 0x6b848; keep this window below the DSI0 DCS
+	 * FIFO at 0x994000 to avoid overlapping backlight-handoff.
 	 */
 	display_handoff: display-handoff@900000 {
 		compatible = "gree,g0345d-mdp5-handoff";
-		reg = <0 0x00900000 0 0x00100000>;
+		reg = <0 0x00900000 0 0x00094000>;
 		interrupts = <GIC_SPI 83 IRQ_TYPE_LEVEL_HIGH>;
 		power-domains = <&mmcc MDSS_GDSC>;
 		interconnects = <&mnoc MASTER_MDP_PORT0 &bimc SLAVE_EBI_CH0>,
