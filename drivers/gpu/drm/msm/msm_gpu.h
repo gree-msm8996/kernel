@@ -124,6 +124,9 @@ struct msm_gpu_fault_info {
  * struct msm_gpu_devfreq - devfreq related state
  */
 struct msm_gpu_devfreq {
+ u64 meter_slot[10],meter_us[10],meter_total,meter_samples;
+ unsigned long meter_hz;
+ atomic64_t retired_count;
 	/** @devfreq: devfreq instance */
 	struct devfreq *devfreq;
 	/** @lock: lock for "suspended", "busy_cycles", and "time" */

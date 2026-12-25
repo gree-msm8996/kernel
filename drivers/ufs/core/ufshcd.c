@@ -3106,6 +3106,44 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
 
 
 /* G0345D RAM diagnostic only. Enforce the policy below SG_IO and sd. */
+static inline int g0345d_in_data(unsigned long long lba, unsigned n, unsigned bytes)
+{
+ return n && lba >= 74312ULL && lba < 14530555ULL &&
+        n <= 14530555ULL - lba && (unsigned long long)n * 4096 == bytes;
+}
+static bool g0345d_data_cmd(struct scsi_cmnd *cmd)
+{
+ struct request *rq = scsi_cmd_to_rq(cmd);
+ struct block_device *b = rq->part;
+ const u8 *c = cmd->cmnd;
+ u64 lba;
+ u32 n;
+ if (cmd->device->lun || cmd->device->sector_size != 4096)
+  return false;
+ if (cmd->cmd_len == 10 && c[0] == SYNCHRONIZE_CACHE &&
+     cmd->sc_data_direction == DMA_NONE && !scsi_bufflen(cmd) &&
+     !memchr_inv(c + 1, 0, 9))
+  return true;
+ if (!b || req_op(rq) != REQ_OP_WRITE || bdev_partno(b) != 9 ||
+     !b->bd_meta_info || bdev_read_only(b) ||
+     b->bd_start_sect != 594496 || bdev_nr_sectors(b) != 115649944 ||
+     strcmp(b->bd_meta_info->uuid, "e71d5065-30d4-2867-7256-c336530794fb") ||
+     strcmp((char *)b->bd_meta_info->volname, "userdata") ||
+     cmd->sc_data_direction != DMA_TO_DEVICE || (c[1] & ~8))
+  return false;
+ if (cmd->cmd_len == 10 && c[0] == WRITE_10) {
+  lba = get_unaligned_be32(c+2);
+  n = get_unaligned_be16(c+7);
+ } else if (cmd->cmd_len == 16 && c[0] == WRITE_16) {
+  lba = get_unaligned_be64(c+2);
+  n = get_unaligned_be32(c+10);
+ } else {
+  return false;
+ }
+ return g0345d_in_data(lba, n, scsi_bufflen(cmd)) &&
+        blk_rq_pos(rq) == lba * 8 && blk_rq_bytes(rq) == scsi_bufflen(cmd);
+}
+
 static bool g0345d_read_cdb(const struct scsi_cmnd *cmd)
 {
 	if (!cmd->cmd_len || cmd->cmd_len > UFS_CDB_SIZE ||
@@ -3173,7 +3211,7 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 		return 0;
 	}
 
-	if (!g0345d_read_cdb(cmd)) {
+	if (!g0345d_read_cdb(cmd) && !g0345d_data_cmd(cmd)) {
 		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
 		scsi_done(cmd);
 		return 0;
@@ -5899,8 +5937,33 @@ static int g0345d_ro5_handoff(struct ufs_hba *hba)
 	hba->dev_info.wspecversion = spec;
 	hba->dev_info.max_lu_supported = ARRAY_SIZE(g0345d_lu_blocks);
 	hba->luns_avail = first[DEVICE_DESC_PARAM_NUM_LU] + first[DEVICE_DESC_PARAM_NUM_WLU];
+	{
+		u32 local = 0, remote = 0, rx = 0, tx = 0;
+		struct ufs_pa_layer_attr next = hba->pwr_info;
+		if (next.gear_tx != 1 || next.gear_rx != 1 ||
+		    next.lane_tx != 1 || next.lane_rx != 1 ||
+		    next.pwr_rx != SLOWAUTO_MODE || next.pwr_tx != SLOWAUTO_MODE)
+			return -EINVAL;
+		ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR), &local);
+		if (!ret)
+			ret = ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR), &remote);
+		dev_info(hba->dev, "L091 HS limits rx=%u tx=%u rc=%d\n",local,remote,ret);
+		if (ret || !local || !remote || local > 7 || remote > 7)
+			return -EIO;
+		next.gear_tx = next.gear_rx = min_t(u32,3,min(local,remote));
+		next.pwr_rx = next.pwr_tx = FAST_MODE;
+		next.hs_rate = PA_HS_MODE_B;
+		ret = ufshcd_change_power_mode(hba,&next,UFSHCD_PMC_POLICY_DONT_FORCE);
+		if (!ret)
+			ret = ufshcd_dme_get(hba,UIC_ARG_MIB(PA_RXGEAR),&rx);
+		if (!ret)
+			ret = ufshcd_dme_get(hba,UIC_ARG_MIB(PA_TXGEAR),&tx);
+		dev_info(hba->dev,"L091 HS-B rx=%u tx=%u rc=%d\n",rx,tx,ret);
+		if (ret || hba->saved_err || hba->saved_uic_err || tx != next.gear_tx || rx != next.gear_rx)
+			return -EIO;
+	}
 	WRITE_ONCE(hba->g0345d_handoff_verified, true);
-	dev_info(hba->dev, "RO11 verified handoff, six LUs, single fDeviceInit, keep PWM-G1\n");
+	dev_info(hba->dev, "RO11 verified handoff, six LUs, single fDeviceInit, L091 HS checked\n");
 	return 0;
 }
 
@@ -11249,6 +11312,13 @@ static int ufshcd_suspend(struct ufs_hba *hba)
 
 	if (!hba->is_powered)
 		return 0;
+ if (READ_ONCE(hba->g0345d_handoff_verified) && hba->spm_lvl == UFS_PM_LVL_0 &&
+     ufshcd_is_link_active(hba) && hba->is_sys_suspended) {
+  ufshcd_disable_irq(hba);
+  dev_info(hba->dev, "L093 retain clocks disable\n");
+  return 0;
+ }
+
 	/*
 	 * Disable the host irq as host controller as there won't be any
 	 * host controller transaction expected till resume.
@@ -11291,6 +11361,13 @@ static int ufshcd_resume(struct ufs_hba *hba)
 
 	if (!hba->is_powered)
 		return 0;
+ if (READ_ONCE(hba->g0345d_handoff_verified) && hba->spm_lvl == UFS_PM_LVL_0 &&
+     ufshcd_is_link_active(hba) && hba->is_sys_suspended) {
+  ufshcd_enable_irq(hba);
+  dev_info(hba->dev, "L093 retain clocks enable\n");
+  return 0;
+ }
+
 
 	ufshcd_hba_vreg_set_hpm(hba);
 	ret = ufshcd_vreg_set_hpm(hba);

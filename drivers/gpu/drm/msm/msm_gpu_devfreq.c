@@ -108,6 +108,17 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 		busy_time = ~0LU;
 
 	status->busy_time = busy_time;
+ {
+  u64 slot=div_u64(ktime_to_ns(time),100000000);
+  unsigned int i=slot%10;
+  mutex_lock(&df->lock);
+  if(df->meter_slot[i]!=slot){df->meter_slot[i]=slot;df->meter_us[i]=0;}
+  df->meter_us[i]+=min_t(u64,busy_time,status->total_time);
+  df->meter_total+=min_t(u64,busy_time,status->total_time);
+  df->meter_samples++;
+  df->meter_hz=status->current_frequency;
+  mutex_unlock(&df->lock);
+ }
 
 	return 0;
 }
@@ -135,6 +146,43 @@ static bool has_devfreq(struct msm_gpu *gpu)
 	struct msm_gpu_devfreq *df = &gpu->devfreq;
 	return !!df->devfreq;
 }
+
+static unsigned int meter_pct(struct device *dev)
+{
+ struct msm_gpu *gpu = dev_to_gpu(dev->parent);
+ struct msm_gpu_devfreq *df = &gpu->devfreq;
+ u64 slot, us=0;
+ int i;
+ mutex_lock(&df->lock);
+ slot = div_u64(ktime_get_ns(), 100000000);
+ for (i=0;i<10;i++)
+  if (slot - df->meter_slot[i] < 10)
+   us += df->meter_us[i];
+ mutex_unlock(&df->lock);
+ return min_t(u64,100,div_u64(us+5000,10000));
+}
+static ssize_t meter_show(struct device *dev, struct device_attribute *attr, char *buf){
+ return sysfs_emit(buf,"%u\n",meter_pct(dev));
+}
+static DEVICE_ATTR(utilization,0444,meter_show,NULL);
+static DEVICE_ATTR(gpu_busy_percent,0444,meter_show,NULL);
+static ssize_t gpu_stats_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+ struct msm_gpu *gpu = dev_to_gpu(dev->parent);
+ struct msm_gpu_devfreq *df = &gpu->devfreq;
+ unsigned int pct=meter_pct(dev);
+ u64 us, samples;
+ unsigned long hz;
+ int suspended;
+
+ mutex_lock(&df->lock);
+ us=df->meter_total; samples=df->meter_samples; hz=df->meter_hz; suspended=df->suspended;
+ mutex_unlock(&df->lock);
+ return sysfs_emit(buf,"%u %llu %llu %lu %lld %d\n",pct,us,samples,hz,atomic64_read(&df->retired_count),suspended);
+}
+static DEVICE_ATTR_RO(gpu_stats);
+static struct attribute *meter_attrs[]={&dev_attr_utilization.attr,&dev_attr_gpu_busy_percent.attr,&dev_attr_gpu_stats.attr,NULL};
+static const struct attribute_group meter_group={.attrs=meter_attrs};
 
 void msm_devfreq_init(struct msm_gpu *gpu)
 {
@@ -188,6 +236,7 @@ void msm_devfreq_init(struct msm_gpu *gpu)
 	}
 
 	devfreq_suspend_device(df->devfreq);
+ if(sysfs_create_group(&df->devfreq->dev.kobj,&meter_group)) dev_warn(&gpu->pdev->dev,"meter failed\n");
 
 	gpu->cooling = of_devfreq_cooling_register(gpu->pdev->dev.of_node, df->devfreq);
 	if (IS_ERR(gpu->cooling)) {
@@ -221,7 +270,8 @@ void msm_devfreq_cleanup(struct msm_gpu *gpu)
 	if (!has_devfreq(gpu))
 		return;
 
-	devfreq_cooling_unregister(gpu->cooling);
+	sysfs_remove_group(&df->devfreq->dev.kobj,&meter_group);
+ devfreq_cooling_unregister(gpu->cooling);
 	dev_pm_qos_remove_request(&df->boost_freq);
 }
 

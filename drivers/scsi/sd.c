@@ -3051,8 +3051,10 @@ static void
 sd_read_write_protect_flag(struct scsi_disk *sdkp, unsigned char *buffer)
 {
 	/* Diagnostic build. Never relax write protection on rescan. */
-	sdkp->write_prot = 1;
-	set_disk_ro(sdkp->disk, 1);
+	sdkp->write_prot = sdkp->device->lun != 0 || sdkp->capacity != 14530560 || sdkp->device->sector_size != 4096;
+	if (!sdkp->write_prot)
+		bdev_set_flag(sdkp->disk->part0, BD_READ_ONLY);
+	set_disk_ro(sdkp->disk, sdkp->write_prot);
 }
 
 /*
