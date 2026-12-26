@@ -57,6 +57,10 @@ static const struct fmtcfg fmts[] = {
  { DRM_FORMAT_RGBX8888, 0x236ff, 0x02000103 },
  { DRM_FORMAT_XBGR8888, 0x236ff, 0x03010002 },
  { DRM_FORMAT_BGRX8888, 0x236ff, 0x01000203 },
+ { DRM_FORMAT_ARGB8888, 0x236ff, 0x03020001 },
+ { DRM_FORMAT_RGBA8888, 0x236ff, 0x02000103 },
+ { DRM_FORMAT_ABGR8888, 0x236ff, 0x03010002 },
+ { DRM_FORMAT_BGRA8888, 0x236ff, 0x01000203 },
 };
 static const struct fmtcfg *fmt_get(u32 fourcc)
 {
@@ -97,7 +101,7 @@ static bool scanout_dma_ok(struct drm_simple_display_pipe *pipe,struct drm_gem_d
  addr=obj->dma_addr;
  lo=cma_get_base(area);
  hi=lo+cma_get_size(area);
- return lo>=0xfb800000ULL && hi<=BIT_ULL(32) && hi>lo && addr>=lo &&
+ return lo>=0x80000000ULL && hi<=BIT_ULL(32) && hi>lo && addr>=lo &&
         addr<hi && obj->base.size<=hi-addr;
 }
 
@@ -165,10 +169,19 @@ static const struct drm_mode_config_funcs cfg={
 };
 DEFINE_DRM_GEM_DMA_FOPS(fops);
 static const struct drm_driver drv={
- .driver_features=DRIVER_MODESET|DRIVER_GEM|DRIVER_ATOMIC,
- .name="g0345d",.desc="MDP5 fixed DSI handoff",.major=1,.fops=&fops,
+ .driver_features=DRIVER_MODESET|DRIVER_GEM|DRIVER_ATOMIC|DRIVER_RENDER,
+ /* Keep the DRM name matching minigbm's generic linear dumb-buffer backend
+ * (vkms) so stock gralloc.minigbm_msm allocates through CREATE_DUMB on this
+ * handoff device instead of the GEM-specific MSM ioctls. */
+ .name="vkms",.desc="MDP5 fixed DSI handoff",.major=1,.fops=&fops,
  .dumb_create=drm_gem_dma_dumb_create,
 };
+static bool g0345d_drm_registered;
+bool g0345d_kms_registered(void)
+{
+ return READ_ONCE(g0345d_drm_registered);
+}
+EXPORT_SYMBOL_GPL(g0345d_kms_registered);
 /* Read only while runtime PM holds the domain and live MMCC status
  * confirms the parent, MDSS and all required branches. No interrupt ack. */
 
@@ -474,16 +487,17 @@ static int checked_commit(struct drm_device *dev,struct drm_atomic_commit *state
  char *page;
  int ret=-EAGAIN;
  if(!c || (!c->active && (nonblock || c->event)))return -EOPNOTSUPP;
- /* On resume Denial requests a blocking enable with PAGE_FLIP_EVENT.
-  * Only allow it for a previously disabled CRTC, with no old scanout.
+ /* The first Android HWC modeset and an eventful DPMS wake are blocking
+  * commits with PAGE_FLIP_EVENT on a previously disabled CRTC. Allow them
+  * only when the KMS state has no old scanout and the handoff is idle.
   * commit_tail signals this event after the hardware latch. */
  if(drm_atomic_crtc_needs_modeset(c) && (nonblock || c->event)){
   struct drm_crtc_state *old=drm_atomic_get_old_crtc_state(state,&h->pipe.crtc);
   struct drm_plane_state *prior=drm_atomic_get_old_plane_state(state,&h->pipe.plane);
   if(nonblock || !c->active || !c->enable || !old || old->active || old->enable ||
-     !prior || prior->fb || prior->crtc || !h->stopped || h->held || h->owned)
+     !prior || prior->fb || prior->crtc || h->held || h->owned)
    return -EOPNOTSUPP;
-  pr_info_ratelimited("L101 accepting eventful DPMS wake\n");
+  pr_info_ratelimited("L101 accepting eventful modeset/DPMS wake\n");
  }
  if(!c->active){
   if(c->enable || (p && p->fb))return -EINVAL;
@@ -496,8 +510,10 @@ static int checked_commit(struct drm_device *dev,struct drm_atomic_commit *state
  if(!drm_atomic_crtc_needs_modeset(c)){
   struct drm_plane_state *prior=drm_atomic_get_old_plane_state(state,&h->pipe.plane);
   if(!prior || !prior->fb || !prior->crtc || !atomic_read(&h->attempted) || h->stopped)return -EINVAL;
-  /* libdrm page flips without PAGE_FLIP_EVENT (used by TWRP) are eventless. */
-  if(!nonblock || prior->fb==p->fb)return -EINVAL;
+  /* libdrm page flips without PAGE_FLIP_EVENT (used by TWRP) are eventless.
+   * HWC may also present the same client target buffer again while its
+   * contents were updated in place; accept that as a no-op commit. */
+  if(!nonblock)return -EINVAL;
   /* Simple KMS uses drm_gem_plane_helper_prepare_fb(). The atomic
    * worker waits on IN_FENCE_FD (or the GEM implicit writer) and on
    * earlier commits before calling flip(). A pending write is a normal
@@ -555,7 +571,9 @@ static int probe(struct platform_device *pdev)
  pr_info("DBG g0345d: probe start\n");
  int i;
  static const u32 formats[]={DRM_FORMAT_XRGB8888,DRM_FORMAT_RGBX8888,
-                             DRM_FORMAT_XBGR8888,DRM_FORMAT_BGRX8888};
+                             DRM_FORMAT_XBGR8888,DRM_FORMAT_BGRX8888,
+                             DRM_FORMAT_ARGB8888,DRM_FORMAT_RGBA8888,
+                             DRM_FORMAT_ABGR8888,DRM_FORMAT_BGRA8888};
  struct device *dev=&pdev->dev;
  struct hand *h;
  struct drm_device *drm;
@@ -563,10 +581,13 @@ static int probe(struct platform_device *pdev)
  struct cma *area;
  if(!of_machine_is_compatible("gree,g0345d"))return -ENODEV;
  area=dev_get_cma_area(dev);
- if(!area || cma_get_size(area)!=0x4800000 ||
-    cma_get_base(area)!=0xfb800000ULL)
+ if(!area || !cma_get_size(area) ||
+    cma_get_base(area)<0x80000000ULL ||
+    cma_get_base(area)+cma_get_size(area)>BIT_ULL(32))
   return dev_err_probe(dev,-ERANGE,"unexpected display CMA range\n");
- pr_info("L100 verified display CMA 72 MiB at 0xfb800000\n");
+ pr_info("L100 verified display CMA %lu MiB at 0x%llx\n",
+  (unsigned long)(cma_get_size(area)>>20),
+  (unsigned long long)cma_get_base(area));
  pr_info("DBG g0345d: after cma\n");
  ret=dma_set_mask_and_coherent(dev,DMA_BIT_MASK(32));
  if(ret)return ret;
@@ -615,7 +636,9 @@ static int probe(struct platform_device *pdev)
  platform_set_drvdata(pdev,h);
  ret=devm_device_add_group(dev,&scan_group);
  if(ret)return ret;
- return drm_dev_register(drm,0);
+ ret=drm_dev_register(drm,0);
+ if(!ret)WRITE_ONCE(g0345d_drm_registered,true);
+ return ret;
 }
 static void shutdown(struct platform_device *p)
 {

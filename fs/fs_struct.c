@@ -192,6 +192,14 @@ static inline void validate_fs_switch(struct fs_struct *old_fs)
 	/* @old_fs may be dangling but for comparison it's fine */
 	if (old_fs != userspace_init_fs)
 		return;
+	/*
+	 * Android init creates its property service thread before
+	 * unshare(CLONE_NEWNS).  That thread keeps using old_fs and needs its
+	 * root/pwd (e.g. /sys/fs/selinux) to stay valid.  Only reset the
+	 * global userspace_init_fs once no other tasks share it.
+	 */
+	if (old_fs->users > 1)
+		return;
 	pr_warn("VFS: Pid 1 stopped sharing filesystem state\n");
 	set_fs_root(userspace_init_fs, &init_fs.root);
 	set_fs_pwd(userspace_init_fs, &init_fs.root);

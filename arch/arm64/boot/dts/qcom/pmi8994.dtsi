@@ -4,7 +4,7 @@
 
 &spmi_bus {
 
-	pmic@2 {
+	pmi8994_pmic: pmic@2 {
 		compatible = "qcom,pmi8994", "qcom,spmi-pmic";
 		reg = <0x2 SPMI_USID>;
 		#address-cells = <1>;

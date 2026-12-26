@@ -9,6 +9,7 @@
 #include <linux/fault-inject.h>
 #include <linux/debugfs.h>
 #include <linux/of_address.h>
+#include <linux/of.h>
 #include <linux/uaccess.h>
 
 #include <drm/drm_drv.h>
@@ -65,6 +66,10 @@ bool msm_gpu_no_components(void)
 {
 	return separate_gpu_kms;
 }
+
+#if IS_ENABLED(CONFIG_G0345D_KMS)
+extern bool g0345d_kms_registered(void);
+#endif
 
 static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_ops)
 {
@@ -1105,6 +1110,18 @@ int msm_gpu_probe(struct platform_device *pdev,
 {
 	struct msm_drm_private *priv;
 	int ret;
+
+#if IS_ENABLED(CONFIG_G0345D_KMS)
+	/*
+	 * Keep the display handoff KMS at DRM minor 0 (renderD128) and the GPU
+	 * at minor 1 (renderD129): minigbm opens the first render node and must
+	 * pick the linear dumb-buffer vkms backend, while Mesa/freedreno scans
+	 * render nodes by driver name "msm" and opens renderD129.
+	 */
+	if (of_machine_is_compatible("gree,g0345d") &&
+	    !g0345d_kms_registered())
+		return -EPROBE_DEFER;
+#endif
 
 	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)

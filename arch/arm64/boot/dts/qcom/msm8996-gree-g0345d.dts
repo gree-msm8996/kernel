@@ -10,6 +10,7 @@
 /dts-v1/;
 
 #include "msm8996.dtsi"
+#include "pmi8994.dtsi"
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
@@ -24,6 +25,15 @@
 	qcom,msm-id = <0xf6 0x30001>;
 	qcom,board-id = <0x08 0x00>;
 	qcom,pmic-id = <0x20009 0x10013 0x00 0x00>;
+
+	battery: battery {
+		compatible = "simple-battery";
+		voltage-max-design-microvolt = <4400000>;
+		voltage-min-design-microvolt = <3400000>;
+		constant-charge-current-max-microamp = <2800000>;
+		charge-term-current-microamp = <150000>;
+		charge-full-design-microamp-hours = <3230000>;
+	};
 
 	memory@80000000 {
 		device_type = "memory";
@@ -93,14 +103,15 @@
 		};
 
 		/*
-		 * Display scanout CMA, must match the fixed range expected by
-		 * drivers/gpu/drm/g0345d.c: 72 MiB at 0xfb800000..0x100000000.
+		 * Default CMA pool for minigbm dumb/scanout buffers. Keep it
+		 * below 4 GiB for MDP5 scanout and large enough for several
+		 * Android full-screen buffers (1080x2160x4 is ~9 MiB each).
 		 */
-		display_cma: cma@fb800000 {
+		display_cma: cma@c0000000 {
 			compatible = "shared-dma-pool";
 			reusable;
 			linux,cma-default;
-			reg = <0 0xfb800000 0 0x4800000>;
+			reg = <0 0xc0000000 0 0x20000000>;
 		};
 
 		/* Persistent ramoops slot shared with legacy 4.4/TWRP at 0x92900000. */
@@ -284,7 +295,7 @@
  * power up and its asynchronous power-off path stalls early deferred probing.
  */
 &gpu {
-	status = "disabled";
+	status = "okay";
 };
 
 /* Keep all SMMUs disabled during initial bring-up.  The bootloader leaves
@@ -310,7 +321,7 @@
 };
 
 &adreno_smmu {
-	status = "disabled";
+	status = "okay";
 };
 
 &usb3 {
@@ -382,4 +393,85 @@
 	status = "okay";
 	vdda-phy-supply = <&vreg_l28a_0p925>;
 	vdda-pll-supply = <&vreg_l12a_1p8>;
+};
+
+/* PMI8996 switch-mode battery charger and fuel gauge (ported from msm8953-mainline). */
+&pmi8994_pmic {
+	pmi8994_smbchg: charger@1000 {
+		compatible = "qcom,pmi8996-smbchg";
+		reg = <0x1000>;
+		monitored-battery = <&battery>;
+		interrupts = <0x2 0x10 0x0 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x10 0x1 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x10 0x2 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x10 0x3 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x10 0x4 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x10 0x5 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x10 0x6 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x10 0x7 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x12 0x0 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x12 0x1 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x12 0x2 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x12 0x3 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x12 0x4 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x12 0x5 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x12 0x6 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x12 0x7 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x13 0x0 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x13 0x1 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x13 0x2 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x13 0x3 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x13 0x5 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x13 0x6 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x14 0x0 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x14 0x1 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x16 0x0 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x16 0x1 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x16 0x2 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x16 0x3 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x16 0x4 IRQ_TYPE_EDGE_BOTH>,
+			     <0x2 0x16 0x5 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "chg-error", "chg-inhibit", "chg-prechg-sft",
+			"chg-complete-chg-sft", "chg-p2f-thr", "chg-rechg-thr",
+			"chg-taper-thr", "chg-tcc-thr", "batt-hot", "batt-warm",
+			"batt-cold", "batt-cool", "batt-ov", "batt-low",
+			"batt-missing", "batt-term-missing", "usbin-uv", "usbin-ov",
+			"usbin-src-det", "otg-fail", "otg-oc", "aicl-done",
+			"usbid-change", "dcin-uv", "dcin-ov", "power-ok",
+			"temp-shutdown", "wdog-timeout",
+			"flash-fail", "otst2", "otst3";
+		status = "okay";
+
+		otg_vbus: otg-vbus {};
+	};
+
+	pmi8994_fg: fuel-gauge@4000 {
+		compatible = "qcom,pmi8996-fg";
+		reg = <0x4000>;
+		monitored-battery = <&battery>;
+		power-supplies = <&pmi8994_smbchg>;
+		interrupts = <0x2 0x40 0x4 IRQ_TYPE_EDGE_RISING>,
+			     <0x2 0x44 0x0 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "soc-delta", "mem-avail";
+		status = "okay";
+	};
+};
+
+&pmi8994_spmi_regulators {
+	vdd_gfx: s2 {
+		regulator-name = "vdd_gfx";
+		regulator-min-microvolt = <1015000>;
+		regulator-max-microvolt = <1015000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&mmcc {
+	vdd-gfx-supply = <&vdd_gfx>;
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/msm8996/gree/g0345d/a530_zap.mdt";
 };
